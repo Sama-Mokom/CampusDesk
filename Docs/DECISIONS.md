@@ -357,5 +357,6 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - The awaiting-pickup list is read-only. A release action on a list would make the receipt optional, because "find the row, click release" is faster than "ask for the receipt".
 - Releasing without a receipt is possible only for the collection office's administrator or a Super Admin, with a reason, and it is recorded.
 - Requests collected before this change have no pickup record and are deliberately not backfilled — inventing an authorisation that never happened would corrupt the audit trail. `receipts:backfill` covers only requests still `ready`.
+- The receipt PDF must stay small enough to survive a mail server. dompdf embeds font families unless subsetting is enabled, which produced a 1.1 MB one-page receipt that a sandbox silently dropped while the email body still claimed an attachment. Subsetting keeps it near 32 KB, and a size guard test enforces the ceiling.
 
 **Status:** ✅ Implemented (28 November 2026).
