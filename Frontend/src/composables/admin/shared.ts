@@ -28,6 +28,9 @@ export type ReferenceRecord = {
   faculty_id?: number
   department_id?: number
   tiers?: RequestTypeTier[]
+  pickup_department_id?: number | null
+  collection_instructions?: string | null
+  pickup_department?: { id: number; name: string } | null
 }
 export const statuses: RequestStatus[] = [
   'draft',

@@ -226,6 +226,11 @@ describe('Super Admin pages', () => {
   })
 
   it('preserves routing sequence order when creating a request type from its page', async () => {
+    vi.mocked(admin.listAdmin).mockImplementation((async (kind: string) =>
+      kind === 'departments'
+        ? page([{ id: 5, name: 'Transcripts & Records', code: 'TRD' }])
+        : page()) as never)
+
     const { wrapper } = await mountRoute('/admin/request-types')
     await wrapper
       .findAll('button')
@@ -233,6 +238,7 @@ describe('Super Admin pages', () => {
       .trigger('click')
     await wrapper.get('dialog input').setValue('Transcript')
     await wrapper.get('dialog textarea').setValue('Official transcript')
+    await wrapper.findAll('dialog select')[0]!.setValue('5')
     await wrapper
       .findAll('dialog button')
       .find((button) => button.text() === 'Add step')!
@@ -241,14 +247,16 @@ describe('Super Admin pages', () => {
       .findAll('dialog button')
       .find((button) => button.text() === 'Add step')!
       .trigger('click')
-    await wrapper.findAll('dialog select')[1]!.setValue('FACULTY_RECORDS')
+    await wrapper.findAll('dialog select')[2]!.setValue('FACULTY_RECORDS')
     await wrapper.get('[aria-label="Move step 2 up"]').trigger('click')
     await wrapper.get('dialog form').trigger('submit')
     await flushPromises()
     expect(admin.createAdmin).toHaveBeenCalledWith('request-types', {
       name: 'Transcript',
       description: 'Official transcript',
-      default_department_sequence: ['FACULTY_RECORDS', 'STUDENT_DEPARTMENT']
+      default_department_sequence: ['FACULTY_RECORDS', 'STUDENT_DEPARTMENT'],
+      pickup_department_id: 5,
+      collection_instructions: null
     })
     expect(wrapper.find('dialog').exists()).toBe(false)
   })

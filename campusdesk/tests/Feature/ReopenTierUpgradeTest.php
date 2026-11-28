@@ -78,6 +78,7 @@ class ReopenTierUpgradeTest extends TestCase
             'name' => 'Attestation Request',
             'description' => 'Degree attestation',
             'default_department_sequence' => [$this->department->id],
+            'pickup_department_id' => $this->department->id,
         ]);
 
         $this->normalTier = RequestTypeTier::create([

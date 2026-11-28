@@ -28,7 +28,11 @@ class PaymentWebhookTest extends TestCase
         $student = User::factory()->create(['role' => 'student']);
         $student->studentProfile->update(['faculty_id' => $faculty->id, 'department_id' => $dept->id, 'programme_id' => $prog->id, 'matricule' => 'LAW24001']);
 
-        $type = RequestType::create(['name' => 'Law Attestation', 'default_department_sequence' => [$dept->id]]);
+        $type = RequestType::create([
+            'name' => 'Law Attestation',
+            'default_department_sequence' => [$dept->id],
+            'pickup_department_id' => $dept->id,
+        ]);
         $tier = RequestTypeTier::create([
             'request_type_id' => $type->id,
             'code' => 'standard',

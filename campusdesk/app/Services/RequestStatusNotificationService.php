@@ -34,7 +34,9 @@ class RequestStatusNotificationService
             'awaiting_payment' => "Your {$name} request has been submitted. Please complete fee payment to proceed.",
             'in_review'        => "Your {$name} request is now under review.",
             'forwarded'        => "Your {$name} request has moved to the next processing stage.",
-            'ready'            => "Your {$name} request is ready for collection.",
+            'ready'            => "Your {$name} request is ready for collection. Download your pickup receipt and take it, with your student ID, to the collection office.",
+            'collected'        => "Your {$name} has been handed over at "
+                .($request->pickup_office_name_snapshot ?? 'the collection office').'.',
             'rejected'         => "Your {$name} request needs attention. Review the staff note.",
             'pending'          => $request->is_reopened
                 ? "Your {$name} request has been reopened and returned to the queue."

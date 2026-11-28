@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Request extends Model
 {
@@ -60,6 +61,25 @@ class Request extends Model
         return $this->hasMany(StatusHistory::class);
     }
 
+    public function receipt(): HasOne
+    {
+        return $this->hasOne(Receipt::class);
+    }
+
+    public function pickupRecord(): HasOne
+    {
+        return $this->hasOne(PickupRecord::class);
+    }
+
+    /**
+     * The office that hands this document over, frozen when the request was
+     * submitted. Re-pointing is an explicit Super Admin action.
+     */
+    public function pickupDepartment(): BelongsTo
+    {
+        return $this->belongsTo(Department::class, 'pickup_department_id');
+    }
+
     protected $fillable = [
         'request_type_id',
         'request_type_tier_id',
@@ -76,6 +96,8 @@ class Request extends Model
         'status',
         'is_reopened',
         'student_id',
+        'pickup_department_id',
+        'pickup_office_name_snapshot',
     ];
 
     protected function casts(): array

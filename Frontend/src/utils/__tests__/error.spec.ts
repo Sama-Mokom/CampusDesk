@@ -49,7 +49,7 @@ describe('error utility', () => {
     it('returns false for clean, user-facing error messages', () => {
       expect(isTechnicalMessage('Your requests could not be loaded. Please try again.')).toBe(false)
       expect(isTechnicalMessage('Invalid email or password.')).toBe(false)
-      expect(isTechnicalMessage('Only ready requests can be marked as collected.')).toBe(false)
+      expect(isTechnicalMessage('No receipt found for your office.')).toBe(false)
       expect(isTechnicalMessage('Choose a different staff member.')).toBe(false)
     })
   })

@@ -4,8 +4,10 @@ namespace App\Providers;
 
 use App\Contracts\PaymentGatewayInterface;
 use App\Contracts\RequestEventTransport;
+use App\Models\Request as DocumentRequest;
 use App\Models\RequestStage;
 use App\Models\User;
+use App\Observers\RequestReceiptObserver;
 use App\Observers\RequestStageObserver;
 use App\Services\BroadcastingRequestEventTransport;
 use App\Services\Payments\PaymentGatewayManager;
@@ -53,5 +55,6 @@ class AppServiceProvider extends ServiceProvider
         });
 
         RequestStage::observe(RequestStageObserver::class);
+        DocumentRequest::observe(RequestReceiptObserver::class);
     }
 }

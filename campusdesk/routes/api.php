@@ -9,7 +9,9 @@ use App\Http\Controllers\DeptAdminController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PaymentWebhookController;
+use App\Http\Controllers\PickupController;
 use App\Http\Controllers\ReferenceDataController;
+use App\Http\Controllers\ReceiptController;
 use App\Http\Controllers\RequestController;
 use App\Http\Controllers\RequestStageController;
 use Illuminate\Http\Request;
@@ -32,6 +34,8 @@ Route::middleware(['auth:sanctum', 'active_account'])->group(function () {
 });
 Route::middleware(['auth:sanctum', 'active_account', 'throttle:60,1'])->group(function () {
     Route::get('/requests/{request}', [RequestController::class, 'show']);
+    Route::get('/requests/{request}/receipt', [ReceiptController::class, 'show']);
+    Route::get('/requests/{request}/receipt.pdf', [ReceiptController::class, 'pdf']);
     Route::post('/requests/{request}/reopen', [RequestController::class, 'reopen']);
     Route::get('/notifications', [NotificationController::class, 'index']);
     Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
@@ -42,7 +46,6 @@ Route::middleware(['auth:sanctum', 'active_account', 'student', 'throttle:60,1']
 
 Route::middleware(['auth:sanctum', 'active_account', 'student', 'throttle:30,1'])->group(function () {
     Route::post('/requests', [RequestController::class, 'store']);
-    Route::patch('/requests/{request}/collect', [RequestController::class, 'collect']);
     Route::patch('/requests/{docRequest}/tier', [PaymentController::class, 'switchTier']);
     Route::post('/requests/{docRequest}/payments', [PaymentController::class, 'initiate']);
     Route::post('/requests/{docRequest}/payments/{payment}/verify', [PaymentController::class, 'verify']);
@@ -64,6 +67,14 @@ Route::middleware(['auth:sanctum', 'active_account', 'dept_admin', 'throttle:60,
     Route::patch('/dept-admin/stages/{stage}/reassign', [DeptAdminController::class, 'reassign']);
 });
 
+// Counter work: any staff member, scoped to their own departments in the controller.
+Route::middleware(['auth:sanctum', 'active_account', 'staff', 'throttle:60,1'])->group(function () {
+    Route::get('/pickup/receipts/{code}', [PickupController::class, 'lookup'])->middleware('throttle:30,1');
+    Route::post('/pickup/handovers', [PickupController::class, 'handover']);
+    Route::post('/pickup/handovers/override', [PickupController::class, 'override']);
+    Route::get('/pickup/awaiting', [PickupController::class, 'awaiting']);
+});
+
 Route::prefix('admin')->middleware(['auth:sanctum', 'active_account', 'super_admin', 'throttle:60,1'])->group(function () {
     foreach (['faculties', 'departments', 'programmes', 'request-types'] as $kind) {
         Route::get($kind, [AdminReferenceController::class, 'index'])->defaults('kind', $kind);
@@ -82,6 +93,7 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'active_account', 'super_adm
     Route::get('stats', [AdminOverviewController::class, 'stats']);
     Route::get('requests', [AdminOverviewController::class, 'requests']);
     Route::get('requests/{request}', [AdminOverviewController::class, 'show']);
+    Route::patch('requests/{request}/pickup-office', [PickupController::class, 'repointOffice']);
     Route::get('audit-log', [AdminOverviewController::class, 'audit']);
     Route::get('administrative-actions', [AdministrativeActionController::class, 'index']);
 });

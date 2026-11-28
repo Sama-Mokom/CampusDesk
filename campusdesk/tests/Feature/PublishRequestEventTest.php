@@ -130,6 +130,7 @@ class PublishRequestEventTest extends TestCase
             'name' => "Request type {$suffix}",
             'description' => 'Queue slice request type.',
             'default_department_sequence' => [$department->id],
+            'pickup_department_id' => $department->id,
         ]);
 
         return [$student, $requestType];
@@ -147,10 +148,17 @@ class PublishRequestEventTest extends TestCase
             ->assertCreated();
 
         $requestId = (int) $createResponse->json('data.id');
-        DocumentRequest::query()->whereKey($requestId)->update(['status' => 'ready']);
+        // A model update, not a mass update: the receipt observer only fires on
+        // Eloquent events.
+        DocumentRequest::findOrFail($requestId)->update(['status' => 'ready']);
 
-        $this->actingAs($student, 'sanctum')
-            ->patchJson("/api/requests/{$requestId}/collect")
+        // Collection is now a staff handover against the minted receipt.
+        $staff = User::factory()->staff()->create();
+        $staff->staffProfile->departments()->attach($department->id, ['is_primary' => true]);
+        $code = \App\Models\Receipt::where('request_id', $requestId)->value('code');
+
+        $this->actingAs($staff, 'sanctum')
+            ->postJson('/api/pickup/handovers', ['receipt_code' => $code])
             ->assertOk();
 
         $statusChangedEvent = RequestEvent::query()
@@ -277,6 +285,7 @@ class PublishRequestEventTest extends TestCase
             'name' => "Request type {$suffix}",
             'description' => 'Queue slice request type.',
             'default_department_sequence' => [$department->id],
+            'pickup_department_id' => $department->id,
         ]);
 
         return [$student, $requestType, $department];

@@ -59,5 +59,29 @@ class DatabaseSeederIntegrationTest extends TestCase
         $this->assertSame(0, Request::doesntHave('statusHistories')->count());
         $this->assertSame(3, DB::table('attachments')->count());
         $this->assertSame(4, Notification::where('type', 'seeded_demo')->count());
+
+        // Every request type must be collectable: students cannot submit against
+        // a type with no configured collection office.
+        $this->assertSame(0, RequestType::whereNull('pickup_department_id')->count());
+        $this->assertSame(0, RequestType::whereNull('collection_instructions')->count());
+
+        // Seeded requests carry the office snapshot from their type.
+        $this->assertSame(0, Request::whereNull('pickup_department_id')->count());
+        $this->assertSame(0, Request::whereNull('pickup_office_name_snapshot')->count());
+
+        // A collected fixture without a recorded handover would misrepresent the
+        // feature in every demo built on this seed.
+        foreach (Request::where('status', 'collected')->get() as $request) {
+            $record = $request->pickupRecord;
+            $this->assertNotNull($record, "Collected request {$request->id} has no pickup record.");
+            $this->assertSame($request->pickup_department_id, $record->office_department_id);
+            $this->assertNotSame($request->student_id, $record->handed_over_by, 'A student must never be recorded as the releasing officer.');
+        }
+
+        // Anything collectable must be collectable in practice: a ready request
+        // without a receipt is a document nobody can hand over.
+        foreach (Request::whereIn('status', ['ready', 'collected'])->get() as $request) {
+            $this->assertNotNull($request->receipt, "Request {$request->id} reached ready without a receipt.");
+        }
     }
 }

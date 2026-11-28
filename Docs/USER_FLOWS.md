@@ -327,3 +327,68 @@ sequenceDiagram
 ```
 
 The notification is created only after a successful database commit, so a failed or rolled-back reassignment cannot generate a recipient alert. This is an in-app notification; it does not add a staff email notification job.
+
+---
+
+## 8. Pickup Receipt and Collection Flow
+
+### 8.1 Student: document is ready
+
+```mermaid
+sequenceDiagram
+    participant S as Student
+    participant App as CampusDesk
+    participant Mail as Email
+    participant O as Collection office
+
+    App->>App: Final stage approved → status ready
+    App->>App: Mint receipt (one per request, immutable code)
+    App-->>S: In-app notification "download your pickup receipt"
+    App-->>Mail: Ready email + A5 receipt PDF attached
+    S->>App: Open request → Collection card
+    App-->>S: Office, instructions, receipt number, A5/A4/A6 download
+    S->>O: Present printed receipt + student ID
+```
+
+The card appears as soon as the request is ready and stays after collection, showing the
+handover date and office. The receipt remains downloadable forever.
+
+### 8.2 Staff: releasing a document
+
+```mermaid
+sequenceDiagram
+    participant St as Collection staff
+    participant App as CampusDesk
+    participant DB as Database
+
+    St->>App: Type receipt code
+    App->>DB: Normalise code → look up receipt
+    alt Code belongs to another office
+        App-->>St: 404 "No receipt found for your office."
+    else Code found
+        App-->>St: Student, document, payments, office, state
+    end
+    St->>St: Compare matricule with the physical ID
+    St->>App: Hand over document (confirm)
+    App->>DB: pickup_records + status collected + history + outbox event
+    App-->>St: "Document handed over and recorded."
+    App-->>DB: Notification for the student
+```
+
+A second attempt on the same code returns `409 This document has already been handed over.`
+Two staff cannot both succeed: the service locks the request row and
+`pickup_records.request_id` is unique.
+
+### 8.3 Representative collection
+
+A representative may collect with the physical receipt plus a photocopy of the student's
+school ID. The system proves which request the document belongs to, not who the person is;
+the staff member's identity check remains the human control, and the handover record names
+the staff member, the request and the time.
+
+### 8.4 No receipt presented
+
+Ordinary staff cannot release without a code, and the awaiting-pickup list offers no release
+action. The collection office's administrator (or a Super Admin) may release with a mandatory
+written reason; the record is flagged `is_override` with the reason attached, and the status
+history says so. There is no receipt regeneration path by design.

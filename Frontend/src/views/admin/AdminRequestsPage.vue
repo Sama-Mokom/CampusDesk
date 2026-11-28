@@ -328,6 +328,10 @@
           >
             No status changes recorded.
           </p>
+          <AdminPickupActions
+            :request="detail"
+            @refresh="openRequest(detail.id)"
+          />
         </section>
         <p
           v-if="formError"
@@ -362,6 +366,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import RequestTimeline from '@/components/RequestTimeline.vue'
 import DocumentViewer from '@/components/DocumentViewer.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import AdminPickupActions from '@/components/admin/AdminPickupActions.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SkeletonLoader from '@/components/ui/SkeletonLoader.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'

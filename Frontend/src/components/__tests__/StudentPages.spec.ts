@@ -15,7 +15,7 @@ vi.mock('@/services/requests', () => ({
   fetchRequestById: vi.fn(),
   createRequest: vi.fn(),
   reopenRequest: vi.fn(),
-  markRequestCollected: vi.fn()
+  fetchReceiptPdf: vi.fn()
 }))
 vi.mock('@/services/reference', () => ({
   fetchRequestTypes: vi.fn(),
@@ -26,7 +26,6 @@ import {
   createRequest,
   fetchRequestById,
   fetchRequests,
-  markRequestCollected,
   reopenRequest
 } from '@/services/requests'
 import {
@@ -532,25 +531,17 @@ describe('Student pages and navigation', () => {
     expect(wrapper.findComponent({ name: 'StudentPaymentPanel' }).exists()).toBe(true)
   })
 
-  it('marks ready requests collected once and updates their server status', async () => {
+  it('offers no way for a student to close a ready request themselves', async () => {
     vi.mocked(fetchRequestById).mockResolvedValue({
       ...request,
       status: 'ready'
     })
-    const pending = deferred<DocumentRequest>()
-    vi.mocked(markRequestCollected).mockReturnValue(pending.promise)
     const { wrapper } = await renderPage('/student/requests/42')
-    await button(wrapper, 'Mark as collected').trigger('click')
-    expect(
-      button(wrapper, 'Marking as collected…').attributes('disabled')
-    ).toBeDefined()
-    pending.resolve({ ...request, status: 'collected' })
     await flushPromises()
-    expect(markRequestCollected).toHaveBeenCalledOnce()
-    expect(markRequestCollected).toHaveBeenCalledWith(42)
-    expect(wrapper.text()).toContain('Collected')
-    expect(wrapper.get('[role="status"]').text()).toContain(
-      'Request marked as collected.'
+
+    expect(wrapper.text().toLowerCase()).not.toContain('mark as collected')
+    expect(wrapper.text()).toContain(
+      'Only a staff member can record the handover.'
     )
   })
 
@@ -563,7 +554,9 @@ describe('Student pages and navigation', () => {
     await button(wrapper, 'Refresh request').trigger('click')
     await flushPromises()
     expect(fetchRequestById).toHaveBeenCalledTimes(2)
-    expect(button(wrapper, 'Mark as collected').exists()).toBe(true)
+    expect(wrapper.text()).toContain(
+      'Only a staff member can record the handover.'
+    )
   })
 
   it('isolates data when the authenticated student changes in the same route', async () => {

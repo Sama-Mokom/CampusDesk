@@ -333,3 +333,30 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - Moving to option A later should add feature tests for ownership scoping, idempotency and an authoritative unread count.
 
 **Status:** ✅ Implemented and verified with success, partial-failure and rollback tests (18 November 2026).
+
+---
+
+## ADR-17: Pickup Receipts Gate Collection, and Staff Are the Only Ones Who Can Close a Request
+
+**Context:** Requests reached `collected` through a student-initiated `PATCH /requests/{id}/collect`. The system recorded no artifact and no handover, so any student could present themselves at an office and claim any ready document, and nothing afterwards could contradict the claim.
+
+**Options considered:**
+- A. Keep student self-attestation and add a printable receipt as a courtesy.
+- B. Require a receipt, but let the student close the request once they have it.
+- C. Mint a receipt at `ready`, verify its code at the counter, and make the staff handover the only path to `collected`.
+
+**Decision:** C.
+
+**Reasoning:** A receipt nobody checks is decoration; A and B leave the trust problem intact. The control that actually matters is the recorded handover — who released which document, to which request, and when. The receipt is the artifact that carries the request from the student's phone to the counter, not the thing that protects it: a forged PDF holding a real, unconsumed code is indistinguishable from a genuine one, so the effort belongs in the department-scoped lookup, the uniqueness of the code, and the handover record.
+
+**Consequences:**
+- `receipts` (one per request, unique `request_id`, unique six-character `code`) and `pickup_records` (unique `request_id`) are additive tables.
+- The printed label is derived (`CD-{year}-{code}`), not stored, so one fact lives in one column and the part staff type is the part that is unique.
+- Receipts are minted by `RequestReceiptObserver` on the `ready` transition, so every path to `ready` — controller, seeder, backfill — goes through one choke point. Mass updates bypass model events and would skip it.
+- The lookup is scoped to the verifier's departments and returns the same 404 for someone else's code as for an unknown one, so it cannot enumerate other offices' requests.
+- The awaiting-pickup list is read-only. A release action on a list would make the receipt optional, because "find the row, click release" is faster than "ask for the receipt".
+- Releasing without a receipt is possible only for the collection office's administrator or a Super Admin, with a reason, and it is recorded.
+- Requests collected before this change have no pickup record and are deliberately not backfilled — inventing an authorisation that never happened would corrupt the audit trail. `receipts:backfill` covers only requests still `ready`.
+- The receipt PDF must stay small enough to survive a mail server. dompdf embeds font families unless subsetting is enabled, which produced a 1.1 MB one-page receipt that a sandbox silently dropped while the email body still claimed an attachment. Subsetting keeps it near 32 KB, and a size guard test enforces the ceiling.
+
+**Status:** ✅ Implemented (28 November 2026).

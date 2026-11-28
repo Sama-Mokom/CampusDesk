@@ -1,21 +1,27 @@
 # CampusDesk — Testing
 
-**Last reviewed:** 18 November 2026
+**Last reviewed:** 28 November 2026
 
 ## Current State
 
-Automated tests cover authentication, account disablement and credential remediation, the request lifecycle, department administration, the Super Admin API, in-app notifications, push notifications and WebSocket invalidations, attachment storage/access, routed role pages, and shared frontend interactions.
+Automated tests cover authentication, account disablement and credential remediation, the request lifecycle, department administration, the Super Admin API, in-app notifications, push notifications and WebSocket invalidations, attachment storage/access, pickup receipts and handovers, routed role pages, and shared frontend interactions.
 
 Current test suite baseline:
-- `php artisan test`: **111 tests passed (592 assertions)** across 23 test suites.
-- `npm test`: **25 test files passed (209 tests passed)** after the 18 November 2026 dark-theme/notification follow-up. The previous 21 October baseline was 18 files / 155 tests.
+- `php artisan test`: **224 tests passed (1146 assertions)**.
+- `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).
-- `npm run build` (`vite build`): **Passed** (production assets compiled cleanly).
+- `npm run build` (`vite build`): last verified 18 November 2026; not rerun for the pickup feature.
+- `./vendor/bin/pint --dirty`: **not verified** — Pint requires PHP ^8.3 and the local CLI is 8.2.12.
+
+New backend coverage (28 November): `ReceiptIssuanceTest`, `ReceiptPdfTest`, `ReceiptNotificationTest`, `PickupLookupTest`, `PickupHandoverTest`, `PickupAwaitingListTest`, `PickupOverrideTest`, `PickupRepointTest`, `PickupOfficeConfigTest`, `BackfillReceiptsCommandTest`, and rewrites in `CollectionAndNotificationTest`, `RequestEventOutboxTest` and `PublishRequestEventTest` after the collect endpoint was removed.
+
+New frontend coverage: `StudentReceipt.spec.ts`, `PickupPage.spec.ts`, `AdminPickupActions.spec.ts`, plus updates to `StudentPages.spec.ts`, `AdminDashboard.spec.ts` and `error.spec.ts`.
 
 The 18 November follow-up was frontend-only; the PHPUnit baseline was not rerun for it. New frontend coverage includes badge/callout tone emission and status mappings (`BadgeTones.spec.ts`) and notification mark-all success, failure and rollback (`NotificationBell.spec.ts`). See [THEME_REFINEMENT.md](THEME_REFINEMENT.md) for the full verification record.
 
 Historical local baselines:
+- 18 November 2026: 111 PHPUnit tests / 592 assertions; 25 Vitest files / 209 tests.
 - 9 October 2026: 71 PHPUnit tests / 457 assertions; 14 Vitest files / 132 tests.
 - 24 September 2026: 54 PHPUnit tests / 354 assertions; 37 Vitest tests.
 

@@ -29,6 +29,8 @@ class RequestController extends Controller
                     'statusHistories',
                     'payments',
                     'pendingUpgradeTier',
+                    'receipt',
+                    'pickupRecord',
                 ])
                 ->latest()
                 ->get()
@@ -116,6 +118,8 @@ class RequestController extends Controller
                 'statusHistories',
                 'payments',
                 'pendingUpgradeTier',
+                'receipt',
+                'pickupRecord',
             ])
         );
     }
@@ -253,40 +257,8 @@ class RequestController extends Controller
                     'statusHistories',
                     'payments',
                     'pendingUpgradeTier',
-                ])
-            );
-        });
-    }
-
-    public function collect(UserRequest $request, RequestEventRecorder $events)
-    {
-        $user = Auth::user();
-        abort_unless($request->student_id === $user->id, 403);
-
-        return DB::transaction(function () use ($request, $user, $events) {
-            $lockedRequest = UserRequest::query()->whereKey($request->id)->lockForUpdate()->firstOrFail();
-            abort_unless($lockedRequest->status === 'ready', 422, 'Only ready requests can be marked as collected.');
-
-            $lockedRequest->update(['status' => 'collected']);
-
-            $lockedRequest->statusHistories()->create([
-                'old_status'       => 'ready',
-                'new_status'       => 'collected',
-                'changed_by'       => $user->id,
-                'request_stage_id' => null,
-                'note'             => 'Document collected by student.',
-            ]);
-
-            $events->recordRequestStatusChanged($lockedRequest);
-
-            return new RequestResource(
-                $lockedRequest->fresh()->load([
-                    'requestType',
-                    'requestStages.department',
-                    'attachments',
-                    'statusHistories',
-                    'payments',
-                    'pendingUpgradeTier',
+                    'receipt',
+                    'pickupRecord',
                 ])
             );
         });

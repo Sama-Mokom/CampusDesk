@@ -76,6 +76,7 @@ class AwaitingPaymentLifecycleTest extends TestCase
             'name' => 'Transcript Request',
             'description' => 'Official academic transcript',
             'default_department_sequence' => [$this->department->id],
+            'pickup_department_id' => $this->department->id,
         ]);
 
         $this->normalTier = RequestTypeTier::create([

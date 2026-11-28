@@ -42,7 +42,7 @@ class AdminOverviewController extends Controller
 
     public function show(DocumentRequest $request)
     {
-        $request->load(['student:id,name,email', 'student.studentProfile', 'requestType:id,name', 'requestStages.department:id,name', 'attachments', 'statusHistories.user:id,name']);
+        $request->load(['student:id,name,email', 'student.studentProfile', 'requestType:id,name', 'requestStages.department:id,name', 'attachments', 'statusHistories.user:id,name', 'receipt', 'pickupRecord', 'pickupDepartment:id,name']);
         return response()->json(['data' => [
             'id' => $request->id, 'student' => $request->student, 'request_type' => $request->requestType,
             'tier_name' => $request->tier_name_snapshot,
@@ -57,6 +57,21 @@ class AdminOverviewController extends Controller
             'created_at' => $request->created_at, 'stages' => $request->requestStages,
             'attachments' => $request->attachments->map(fn ($a) => ['id' => $a->id, 'original_name' => $a->original_name, 'mime_type' => $a->mime_type]),
             'status_history' => $request->statusHistories->map(fn ($h) => $this->history($h)),
+            'pickup_office' => $request->pickup_department_id ? [
+                'id'   => $request->pickup_department_id,
+                'name' => $request->pickup_office_name_snapshot ?? $request->pickupDepartment?->name,
+            ] : null,
+            'receipt' => $request->receipt ? [
+                'code'      => $request->receipt->receiptCode(),
+                'issued_at' => $request->receipt->issued_at,
+            ] : null,
+            'pickup' => $request->pickupRecord ? [
+                'collected_at'     => $request->pickupRecord->collected_at,
+                'office_name'      => $request->pickupRecord->office_name_snapshot,
+                'handed_over_by'   => $request->pickupRecord->handed_over_by_name,
+                'received_by_note' => $request->pickupRecord->received_by_note,
+                'is_override'      => $request->pickupRecord->is_override,
+            ] : null,
         ]]);
     }
 

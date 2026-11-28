@@ -94,14 +94,18 @@ const navigation = computed(() => {
   else if (home.value === '/staff')
     items.push(
       { label: 'Unclaimed queue', href: '/staff/queue', icon: 'requests' },
-      { label: 'My active cases', href: '/staff/cases', icon: 'users' }
+      { label: 'My active cases', href: '/staff/cases', icon: 'users' },
+      { label: 'Collection desk', href: '/staff/pickup', icon: 'building' }
     )
   else if (home.value === '/dept-admin')
-    items.push({
-      label: 'Department requests',
-      href: '/dept-admin/requests',
-      icon: 'requests'
-    })
+    items.push(
+      {
+        label: 'Department requests',
+        href: '/dept-admin/requests',
+        icon: 'requests'
+      },
+      { label: 'Collection desk', href: '/dept-admin/pickup', icon: 'building' }
+    )
   else if (home.value === '/admin')
     items.push(
       { label: 'Requests', href: '/admin/requests', icon: 'requests' },

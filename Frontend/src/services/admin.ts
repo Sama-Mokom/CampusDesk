@@ -36,6 +36,15 @@ export interface AdminRequest {
   target_ready_at?: string | null
   stages?: { id: number; sequence_order: number; status: string; department: { name: string } | null; handled_by?: number | null; staff_note?: string | null; updated_at?: string | null }[]
   attachments?: { id: number; original_name: string; mime_type?: string }[]; status_history?: AuditRow[]
+  pickup_office?: { id: number; name: string } | null
+  receipt?: { code: string; issued_at: string } | null
+  pickup?: {
+    collected_at: string
+    office_name: string
+    handed_over_by: string
+    received_by_note: string | null
+    is_override: boolean
+  } | null
 }
 export interface AuditRow { id: number; request_id: number; request_stage_id: number | null; old_status: string | null; new_status: string; changed_by: { id: number; name: string } | null; note: string | null; changed_at: string }
 export interface Stats { total: number; requests_today: number; by_status: Record<string, number>; avg_resolution_hours: number | null; recent_activity: AuditRow[] }

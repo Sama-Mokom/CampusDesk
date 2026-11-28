@@ -2,6 +2,7 @@ import api from './api'
 import type {
   CreateRequestPayload,
   Payment,
+  ReceiptFormat,
   Request as DocumentRequest
 } from '../types'
 import type { AxiosResponse } from 'axios'
@@ -39,12 +40,18 @@ export async function reopenRequest(
 }
 
 /**
- * POST /requests/{id}/collect
- * Confirm physical collection of a completed document request.
+ * GET /requests/{id}/receipt.pdf
+ * The pickup receipt for a ready request, as a PDF blob.
  */
-export async function markRequestCollected(id: number): Promise<DocumentRequest> {
-  const response = await api.patch(`/requests/${id}/collect`)
-  return response.data.data ?? response.data
+export async function fetchReceiptPdf(
+  id: number,
+  format: ReceiptFormat = 'a5'
+): Promise<Blob> {
+  const response = await api.get(`/requests/${id}/receipt.pdf`, {
+    params: { format },
+    responseType: 'blob'
+  })
+  return response.data as Blob
 }
 
 /**
