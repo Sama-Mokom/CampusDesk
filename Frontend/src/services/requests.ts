@@ -55,15 +55,6 @@ export async function fetchReceiptPdf(
 }
 
 /**
- * POST /requests/{id}/collect
- * Confirm physical collection of a completed document request.
- */
-export async function markRequestCollected(id: number): Promise<DocumentRequest> {
-  const response = await api.patch(`/requests/${id}/collect`)
-  return response.data.data ?? response.data
-}
-
-/**
  * PATCH /requests/{id}/tier
  * Switch tier while awaiting payment.
  */

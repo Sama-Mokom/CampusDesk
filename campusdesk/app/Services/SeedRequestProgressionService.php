@@ -25,7 +25,7 @@ class SeedRequestProgressionService
                 'forwarded' => $this->approveThrough($request, 1),
                 'ready' => $this->approveThrough($request, $request->requestStages->count()),
                 'rejected' => $this->reject($request, $first),
-                'collected' => $this->collect($request),
+                'collected' => $this->handOver($request),
                 default => throw new RuntimeException("Unsupported seeded request target '{$target}'."),
             };
         });
@@ -77,7 +77,7 @@ class SeedRequestProgressionService
         $this->transitionRequest($request, 'rejected', $staff->id, 'Rejected by seeded workflow.');
     }
 
-    private function collect(DocumentRequest $request): void
+    private function handOver(DocumentRequest $request): void
     {
         $this->approveThrough($request, $request->requestStages()->count());
 

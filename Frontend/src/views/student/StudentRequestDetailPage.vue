@@ -6,7 +6,6 @@ import { studentApiMessage } from '@/composables/useStudentRequests'
 import { useRealtime } from '@/composables/useRealtime'
 import {
   fetchRequestById,
-  markRequestCollected,
   reopenRequest
 } from '@/services/requests'
 import type { Request as DocumentRequest, RequestTypeTier } from '@/types'
@@ -28,7 +27,7 @@ const error = ref('')
 const unavailable = ref(false)
 const actionError = ref('')
 const success = ref('')
-const pending = ref<'reopen' | 'collect' | 'upgrade' | null>(null)
+const pending = ref<'reopen' | 'upgrade' | null>(null)
 let version = 0
 if (getCurrentScope()) {
   onScopeDispose(() => {
@@ -101,31 +100,23 @@ async function loadRequest() {
   }
 }
 
-async function performAction(action: 'reopen' | 'collect') {
+async function performAction() {
   if (!request.value || pending.value) return
   const current = version
   const id = request.value.id
-  pending.value = action
+  pending.value = 'reopen'
   actionError.value = ''
   success.value = ''
   try {
-    const result =
-      action === 'reopen'
-        ? await reopenRequest(id)
-        : await markRequestCollected(id)
+    const result = await reopenRequest(id)
     if (current !== version) return
     request.value = result
-    success.value =
-      action === 'reopen'
-        ? 'Request reopened and returned to the pending queue.'
-        : 'Request marked as collected.'
+    success.value = 'Request reopened and returned to the pending queue.'
   } catch (cause) {
     if (current === version)
       actionError.value = studentApiMessage(
         cause,
-        action === 'reopen'
-          ? 'Failed to reopen the request. Please try again.'
-          : 'Failed to mark the request as collected. Please try again.'
+        'Failed to reopen the request. Please try again.'
       )
   } finally {
     if (current === version) pending.value = null
@@ -393,7 +384,7 @@ watch(() => route.params.id, loadRequest, { immediate: true })
                     class="btn-primary shrink-0"
                     data-testid="reopen-request"
                     :disabled="!!pending"
-                    @click="performAction('reopen')"
+                    @click="performAction()"
                   >
                     {{ pending === 'reopen' ? 'Reopening…' : 'Reopen request' }}
                   </button>
@@ -451,20 +442,10 @@ watch(() => route.params.id, loadRequest, { immediate: true })
 
             <div
               v-else-if="request.status === 'ready'"
-              class="flex flex-wrap gap-3 border-t border-subtle pt-4"
+              class="border-t border-subtle pt-4 text-sm text-muted"
             >
-              <button
-                type="button"
-                class="btn-primary"
-                :disabled="!!pending"
-                @click="performAction('collect')"
-              >
-                {{
-                  pending === 'collect'
-                    ? 'Marking as collected…'
-                    : 'Mark as collected'
-                }}
-              </button>
+              Bring your pickup receipt and student ID card to the collection
+              office above. Only a staff member can record the handover.
             </div>
           </section>
           <StudentReceiptCard
