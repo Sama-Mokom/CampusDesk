@@ -392,3 +392,74 @@ GET|HEAD      api/verify-email/{id}/{hash}                   auth, signed, throt
 POST          api/email/verification-notification            auth, throttle:6,1
 POST          api/logout                                     auth
 ```
+
+---
+
+## Pickup Receipts
+
+A request that reaches `ready` is issued one receipt. Its code is the only thing that
+authorises the document to leave the office, and `PATCH /api/requests/{request}/collect`
+**no longer exists** — only a staff handover can move a request to `collected`.
+
+### Student
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/requests/{request}/receipt` | The receipt payload; 404 when the request has none |
+| `GET` | `/api/requests/{request}/receipt.pdf?format=a5\|a4\|a6` | PDF, default `a5`, 422 for an unsupported format |
+
+Both are available to the owning student and to a Super Admin (support). Another student
+receives 403. The PDF stays reachable after collection — it is the permanent record.
+
+`GET /api/requests/{request}` now also returns:
+
+```json
+"pickup_office": {
+  "id": 4,
+  "name": "Transcripts & Records",
+  "instructions": "First floor, 8:00–15:00."
+},
+"receipt": { "code": "CD-2026-4F7QK2", "issued_at": "…", "download_url": "…" },
+"pickup": { "collected_at": "…", "office_name": "…", "received_by_note": null }
+```
+
+### Collection desk (any staff member, scoped to their departments)
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/api/pickup/receipts/{code}` | Verify a code; full identity; 30/min |
+| `POST` | `/api/pickup/handovers` | `{ receipt_code, received_by_note? }` — the only path to `collected` |
+| `GET` | `/api/pickup/awaiting` | Read-only list of ready requests held by the actor's departments |
+| `POST` | `/api/pickup/handovers/override` | `{ request_id, reason, received_by_note? }` — office admin or Super Admin |
+
+Codes are accepted as printed (`CD-2026-4F7QK2`), bare (`4F7QK2`), in any case, or without
+separators. `O`, `I` and `L` are read as `0`, `1` and `1`.
+
+| Case | Status | Message |
+|---|---|---|
+| Unknown code, or a code belonging to another office | 404 | `No receipt found for your office.` |
+| Already handed over | 409 | `This document has already been handed over.` |
+| Not `ready` | 409 | `This request is not ready for collection.` |
+| Ordinary staff attempting an override | 403 | `You are not allowed to release documents without a receipt.` |
+| Override by another office's admin | 403 | `Only the collection office's administrator can override.` |
+
+### Super Admin
+
+| Method | Path | Notes |
+|---|---|---|
+| `PATCH` | `/api/admin/requests/{request}/pickup-office` | `{ pickup_department_id, reason }` — re-point one request; audited in `administrative_actions`; 409 once collected |
+
+`GET /api/admin/requests/{request}` now includes `pickup_office`, `receipt` and `pickup`
+blocks describing the collection state.
+
+### Request-type configuration
+
+`POST/PATCH /api/admin/request-types` accepts `pickup_department_id` (required before
+students can submit against the type) and `collection_instructions` (max 1000). Types with
+no pickup office are omitted from `GET /api/request-types`, submitting against one returns
+422, and deleting a department used as a pickup office returns 409.
+
+### Operational command
+
+`php artisan receipts:backfill [--dry-run]` issues receipts for requests already `ready`
+that have none. It never touches `collected` requests and is safe to run repeatedly.

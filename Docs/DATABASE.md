@@ -665,3 +665,67 @@ The `DatabaseSeeder` calls in dependency order:
 ```php
 $user = App\Models\User::factory()->staff('super_admin')->create();
 ```
+
+---
+
+## Pickup receipts and handovers
+
+Added by the pickup feature: `2026_11_28_000001`–`000004`.
+
+### `request_types` — configuration
+
+| Column | Type | Notes |
+|---|---|---|
+| `pickup_department_id` | bigint FK → `departments.id`, nullable, nullOnDelete | The office that hands this document over. Required before students can submit against the type |
+| `collection_instructions` | text nullable | Printed on the receipt and shown on the request page |
+
+### `requests` — frozen snapshot
+
+| Column | Type | Notes |
+|---|---|---|
+| `pickup_department_id` | bigint FK → `departments.id`, nullable, nullOnDelete | Copied from the request type at submission |
+| `pickup_office_name_snapshot` | string(150) nullable | Survives a department rename or deletion |
+
+The snapshot is deliberately not re-read from configuration: changing a request type never
+moves a document already in flight. Moving one request is an explicit, audited Super Admin
+action.
+
+### `receipts`
+
+| Column | Type | Notes |
+|---|---|---|
+| `request_id` | bigint FK → `requests.id`, **unique**, cascadeOnDelete | One receipt per request |
+| `code` | `char(6)` **unique** | The lookup key, e.g. `4F7QK2` — Crockford base32 without `I`, `L`, `O`, `U` |
+| `issued_at` | timestamp | Set when the request becomes `ready` |
+
+The printed number `CD-2026-4F7QK2` is derived by `Receipt::receiptCode()` from the code,
+`issued_at` in `config('receipts.timezone')`, and `config('receipts.code_prefix')`. Only the
+code is stored, so no second column can disagree with it.
+
+### `pickup_records`
+
+| Column | Type | Notes |
+|---|---|---|
+| `request_id` | bigint FK → `requests.id`, **unique**, cascadeOnDelete | Prevents a second handover at the database level |
+| `receipt_id` | bigint FK → `receipts.id` nullable, nullOnDelete | |
+| `office_department_id` | bigint FK → `departments.id` nullable | |
+| `office_name_snapshot` | string(150) | Office as it was at handover |
+| `handed_over_by` | bigint FK → `users.id` nullable, nullOnDelete | |
+| `handed_over_by_name` | string(150) | Survives account deletion |
+| `collected_at` | timestamp, indexed | |
+| `received_by_note` | string(150) nullable | Optional "who physically received it" |
+| `is_override` | boolean, default false | |
+| `override_reason` | text nullable | Required when `is_override` |
+
+### Invariants
+
+1. A request that becomes `ready` has exactly one receipt — `RequestReceiptObserver` plus
+   the unique index. The observer fires on Eloquent model events only; a mass update to
+   `ready` would bypass it.
+2. `collected` implies a `pickup_records` row, because `PickupHandoverService` is the only
+   code path that writes that status.
+3. Receipt codes are immutable; there is no regeneration path.
+4. The code never appears in the awaiting-pickup list or any admin table.
+
+`php artisan receipts:backfill [--dry-run]` issues receipts for requests already `ready`
+without one, and never touches `collected` requests.

@@ -1,6 +1,6 @@
 # Spec: Pickup Receipts — V1
 
-**Status:** Approved (27 November 2026)
+**Status:** Implemented (28 November 2026) — see [Implementation record](#18-implementation-record)
 **Intent record:** [intent/pickup-receipts.md](intent/pickup-receipts.md)
 **Implementation plan:** [../tasks/plan.md](../tasks/plan.md)
 **Supersedes:** the `PATCH /api/requests/{request}/collect` self-attestation flow
@@ -713,3 +713,25 @@ rows; the admin stats endpoint keeps its current definition until V2.
 | 6 | Request reference on the receipt | **Receipt number alone**; the internal request id is not printed |
 
 No open questions remain.
+
+---
+
+## 18. Implementation record
+
+Built as specified, on `feat/pickup-receipts`, one commit per task. Notes worth keeping:
+
+- **Deviations:** none in behaviour. Three implementation choices are worth recording:
+  a `ReceiptDocument` service builds the receipt payload once for the JSON endpoint, the PDF
+  and the email attachment; `receipts:backfill` is a command rather than a migration step;
+  and `RequestReceiptObserver` only fires on Eloquent model events, so a mass update to
+  `ready` would skip issuance (documented in `ReceiptIssuanceTest`).
+- **Two defects caught by tests rather than review:** `status_history.changed_at` is not cast,
+  so rendering `receipt.ready_at` for a genuinely approved request threw — found by the
+  end-to-end test that approves through the API and then downloads the PDF. And the
+  verification panel originally did not display the receipt number it had just resolved,
+  found by a test asserting the code appears in the panel but never in the awaiting list.
+- **Not yet verified:** the manual verification script has not been run in a browser; it is
+  deferred to the T21 staging pass. Pint has not been run locally (requires PHP ^8.3; the
+  machine has 8.2.12).
+- **Release step still outstanding:** run `php artisan receipts:backfill` on staging after
+  deploying, before staff begin releasing documents.

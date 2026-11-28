@@ -6,6 +6,43 @@ Status legend: ✅ IMPLEMENTED · 🟡 PARTIALLY IMPLEMENTED · ❌ PLANNED/TODO
 
 ---
 
+## Feature 0: Pickup Receipt & Recorded Handover ✅ IMPLEMENTED
+
+**Purpose:** Make collection a controlled, auditable handover instead of a student's
+unverified claim. Before this, `PATCH /api/requests/{id}/collect` let a student close their
+own request, so nothing recorded that a document actually left an office, or to whom.
+
+**Actors:** Student, collection-desk staff, Super Admin.
+
+**Main flow:**
+1. Staff resolve the final processing stage; the request becomes `ready`.
+2. `RequestReceiptObserver` mints exactly one receipt with a six-character code.
+3. The student is notified in-app and by email **with the receipt PDF attached**, and can
+   download A5/A4/A6 from the request page indefinitely.
+4. The student — or a representative holding the receipt and a photocopy of the student ID —
+   presents it at the collection office named on the receipt.
+5. Staff type the code. The lookup normalises case, dashes and prefix, then applies a
+   department scope: another office's code returns the same 404 as an unknown one.
+6. Staff compare the matricule with the physical ID and press **Hand over document**.
+7. That action — and only that action — writes `pickup_records`, sets `collected`, records
+   `status_history`, emits the outbox event and notifies the student.
+
+**Configuration:** Super Admin sets the collection office and free-text collection
+instructions per request type. The office is snapshotted onto each request at submission, so
+reconfiguring a type never moves a document already in flight; moving one request is a
+separate audited action.
+
+**Exceptions:** An administrator of the collection office (or a Super Admin) can release a
+document without a receipt, with a mandatory reason, recorded as an override. The
+awaiting-pickup list is read-only for ordinary staff so the receipt cannot be bypassed by
+releasing from a list.
+
+**Not included:** QR/camera scanning, receipt expiry, abandonment state, matricule search for
+pickup staff, refunds, student photographs, an office directory, SMS, public verification,
+code regeneration, multi-copy quantities, appointments, thermal printing.
+
+---
+
 ## Feature 1: Student Registration ✅ IMPLEMENTED
 
 **Purpose:** Allow a new student to create an account tied to their academic identity.
@@ -282,7 +319,7 @@ Status legend: ✅ IMPLEMENTED · 🟡 PARTIALLY IMPLEMENTED · ❌ PLANNED/TODO
 | View attachments (both roles) | ✅ | ✅ | ✅ |
 | Email notifications | ✅ | N/A | ✅ |
 | Reopen request | ✅ | ✅ | ✅ |
-| Mark collected | ✅ | ✅ | ✅ |
+| Pickup receipt & staff-recorded handover | ✅ | ✅ | ✅ |
 | In-app notifications & Bell | ✅ | ✅ | ✅ |
 | Real-Time push invalidation (Reverb/Echo) | ✅ | ✅ | ✅ |
 | Department Admin pages | ✅ | ✅ | ✅ |

@@ -1,6 +1,21 @@
 # Task List: Pickup Receipts — V1
 
-Plan: [tasks/plan.md](plan.md) · Spec: `Docs/SPEC_PICKUP_RECEIPTS.md` (restored in T0)
+Plan: [tasks/plan.md](plan.md) · Spec: [Docs/SPEC_PICKUP_RECEIPTS.md](../Docs/SPEC_PICKUP_RECEIPTS.md)
+
+## Status at 28 November 2026
+
+| Tasks | State |
+|---|---|
+| T0–T1 (spec restored, dompdf + config) | ✅ Done |
+| T2–T5 (schema, models, configuration, seeders) | ✅ Done |
+| T6–T8 (issuance, PDF, email) | ✅ Done |
+| T9 (student receipt card) | ✅ Done |
+| T10–T13 (lookup, handover, awaiting list, override, re-point) | ✅ Done |
+| T14–T16 (pickup page, awaiting table, override dialog, admin panel) | ✅ Done |
+| T17–T18 (student collect path removed) | ✅ Done |
+| T19 (backfill command) | ✅ Done |
+| T20 (documentation) | ✅ Done |
+| T21 (release preparation) | ⬜ Outstanding: staging deploy, `receipts:backfill`, browser pass over the manual script in `tasks/plan.md` |
 
 Every task must leave the test suites green. Backend tasks run
 `php artisan test --filter=<Focus>` while working and the full `php artisan test` before
