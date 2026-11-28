@@ -77,5 +77,11 @@ class DatabaseSeederIntegrationTest extends TestCase
             $this->assertSame($request->pickup_department_id, $record->office_department_id);
             $this->assertNotSame($request->student_id, $record->handed_over_by, 'A student must never be recorded as the releasing officer.');
         }
+
+        // Anything collectable must be collectable in practice: a ready request
+        // without a receipt is a document nobody can hand over.
+        foreach (Request::whereIn('status', ['ready', 'collected'])->get() as $request) {
+            $this->assertNotNull($request->receipt, "Request {$request->id} reached ready without a receipt.");
+        }
     }
 }
