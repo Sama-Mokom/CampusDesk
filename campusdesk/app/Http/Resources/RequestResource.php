@@ -55,6 +55,23 @@ class RequestResource extends JsonResource
             'status'                   => $this->status,
             'is_reopened'              => $this->is_reopened,
             'created_at'               => $this->created_at,
+            'pickup_office'            => $this->pickup_department_id ? [
+                'id'           => $this->pickup_department_id,
+                'name'         => $this->pickup_office_name_snapshot ?? $this->pickupDepartment?->name,
+                'instructions' => $this->relationLoaded('requestType')
+                    ? $this->requestType?->collection_instructions
+                    : null,
+            ] : null,
+            'receipt'                  => $this->whenLoaded('receipt', fn () => $this->receipt ? [
+                'code'         => $this->receipt->receiptCode(),
+                'issued_at'    => $this->receipt->issued_at,
+                'download_url' => url("/api/requests/{$this->id}/receipt.pdf"),
+            ] : null),
+            'pickup'                   => $this->whenLoaded('pickupRecord', fn () => $this->pickupRecord ? [
+                'collected_at'     => $this->pickupRecord->collected_at,
+                'office_name'      => $this->pickupRecord->office_name_snapshot,
+                'received_by_note' => $this->pickupRecord->received_by_note,
+            ] : null),
             'stages'                   => RequestStageResource::collection($this->whenLoaded('requestStages')),
             'status_history'           => $this->whenLoaded('statusHistories'),
             'payments'                 => PaymentResource::collection($this->whenLoaded('payments')),

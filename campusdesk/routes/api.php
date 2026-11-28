@@ -10,6 +10,7 @@ use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PaymentWebhookController;
 use App\Http\Controllers\ReferenceDataController;
+use App\Http\Controllers\ReceiptController;
 use App\Http\Controllers\RequestController;
 use App\Http\Controllers\RequestStageController;
 use Illuminate\Http\Request;
@@ -32,6 +33,8 @@ Route::middleware(['auth:sanctum', 'active_account'])->group(function () {
 });
 Route::middleware(['auth:sanctum', 'active_account', 'throttle:60,1'])->group(function () {
     Route::get('/requests/{request}', [RequestController::class, 'show']);
+    Route::get('/requests/{request}/receipt', [ReceiptController::class, 'show']);
+    Route::get('/requests/{request}/receipt.pdf', [ReceiptController::class, 'pdf']);
     Route::post('/requests/{request}/reopen', [RequestController::class, 'reopen']);
     Route::get('/notifications', [NotificationController::class, 'index']);
     Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
