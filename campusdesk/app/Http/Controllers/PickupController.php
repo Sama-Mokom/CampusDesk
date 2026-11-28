@@ -3,14 +3,20 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\PickupHandoverRequest;
+use App\Http\Requests\PickupOverrideRequest;
 use App\Http\Resources\AwaitingPickupResource;
 use App\Http\Resources\PickupLookupResource;
 use App\Http\Resources\PickupRecordResource;
+use App\Http\Resources\RequestResource;
+use App\Models\AdministrativeAction;
+use App\Models\Department;
+use App\Models\Notification;
 use App\Models\Receipt;
 use App\Models\Request as DocumentRequest;
 use App\Models\StatusHistory;
 use App\Services\PickupHandoverService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class PickupController extends Controller
 {
@@ -79,6 +85,84 @@ class PickupController extends Controller
             ->values();
 
         return AwaitingPickupResource::collection($rows);
+    }
+
+    /**
+     * POST /api/pickup/handovers/override
+     */
+    public function override(PickupOverrideRequest $request)
+    {
+        $record = $this->handovers->override(
+            (int) $request->validated()['request_id'],
+            $request->user(),
+            $request->validated()['reason'],
+            $request->validated()['received_by_note'] ?? null,
+        );
+
+        return response()->json([
+            'message' => 'Document handed over without a receipt.',
+            'pickup'  => new PickupRecordResource($record),
+        ]);
+    }
+
+    /**
+     * PATCH /api/admin/requests/{request}/pickup-office
+     *
+     * Re-point one request at a different collection office, because the
+     * document physically moved. Logged, and only while awaiting collection.
+     */
+    public function repointOffice(Request $httpRequest, DocumentRequest $request)
+    {
+        $data = $httpRequest->validate([
+            'pickup_department_id' => ['required', 'integer', 'exists:departments,id'],
+            'reason'               => ['required', 'string', 'min:10', 'max:500'],
+        ]);
+
+        abort_if(
+            $request->status === DocumentRequest::STATUS_COLLECTED,
+            409,
+            'A collected request cannot be re-pointed.',
+        );
+
+        $office = Department::findOrFail($data['pickup_department_id']);
+
+        DB::transaction(function () use ($request, $office, $data, $httpRequest) {
+            $before = [
+                'pickup_department_id'        => $request->pickup_department_id,
+                'pickup_office_name_snapshot' => $request->pickup_office_name_snapshot,
+            ];
+
+            $request->update([
+                'pickup_department_id'        => $office->id,
+                'pickup_office_name_snapshot' => $office->name,
+            ]);
+
+            AdministrativeAction::create([
+                'actor_id'      => $httpRequest->user()->id,
+                'action'        => 'request.pickup_office_repointed',
+                'subject_type'  => DocumentRequest::class,
+                'subject_id'    => $request->id,
+                'before_values' => $before,
+                'after_values'  => [
+                    'pickup_department_id'        => $office->id,
+                    'pickup_office_name_snapshot' => $office->name,
+                ],
+                'metadata'      => ['reason' => $data['reason']],
+            ]);
+
+            Notification::create([
+                'user_id' => $request->student_id,
+                'type'    => 'request_pickup_office_changed',
+                'message' => "Your document will now be collected at {$office->name}. Download your receipt again for the updated office.",
+            ]);
+        });
+
+        return response()->json([
+            'message' => 'Collection office updated.',
+            'data'    => new RequestResource(
+                $request->fresh()->load(['requestType', 'receipt', 'pickupRecord'])
+            ),
+        ]);
     }
 
     private function receiptFor(string $code): Receipt

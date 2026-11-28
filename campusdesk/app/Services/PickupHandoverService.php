@@ -29,6 +29,25 @@ class PickupHandoverService
         });
     }
 
+    /**
+     * Release a document when no receipt can be produced. Deliberately narrow:
+     * the collection office's administrator, or a Super Admin, with a reason.
+     */
+    public function override(int $requestId, User $actor, string $reason, ?string $receivedByNote = null): PickupRecord
+    {
+        return DB::transaction(function () use ($requestId, $actor, $reason, $receivedByNote) {
+            $request = $this->lockRequest($requestId);
+
+            abort_unless(
+                $this->mayOverride($request, $actor),
+                403,
+                "Only the collection office's administrator can override.",
+            );
+
+            return $this->release($request, $request->receipt, $actor, $receivedByNote, $reason);
+        });
+    }
+
     private function lockRequest(int $requestId): DocumentRequest
     {
         return DocumentRequest::query()->whereKey($requestId)->lockForUpdate()->firstOrFail();
@@ -92,5 +111,39 @@ class PickupHandoverService
         }
 
         return $actor->staffDepartmentIds()->contains((int) $request->pickup_department_id);
+    }
+
+    private function mayOverride(DocumentRequest $request, User $actor): bool
+    {
+        if ($actor->role !== 'staff') {
+            return false;
+        }
+
+        $level = $actor->staffProfile?->admin_level;
+
+        if ($level === 'super_admin') {
+            return true;
+        }
+
+        if ($level !== 'dept_admin') {
+            return false;
+        }
+
+        return $this->primaryDepartmentIds($actor)->contains((int) $request->pickup_department_id);
+    }
+
+    /** @return \Illuminate\Support\Collection<int, int> */
+    private function primaryDepartmentIds(User $actor): \Illuminate\Support\Collection
+    {
+        $profile = $actor->staffProfile;
+
+        if ($profile === null) {
+            return collect();
+        }
+
+        return $profile->departments()
+            ->wherePivot('is_primary', true)
+            ->pluck('departments.id')
+            ->map(fn ($id) => (int) $id);
     }
 }

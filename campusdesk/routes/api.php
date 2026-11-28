@@ -72,6 +72,7 @@ Route::middleware(['auth:sanctum', 'active_account', 'dept_admin', 'throttle:60,
 Route::middleware(['auth:sanctum', 'active_account', 'staff', 'throttle:60,1'])->group(function () {
     Route::get('/pickup/receipts/{code}', [PickupController::class, 'lookup'])->middleware('throttle:30,1');
     Route::post('/pickup/handovers', [PickupController::class, 'handover']);
+    Route::post('/pickup/handovers/override', [PickupController::class, 'override']);
     Route::get('/pickup/awaiting', [PickupController::class, 'awaiting']);
 });
 
@@ -93,6 +94,7 @@ Route::prefix('admin')->middleware(['auth:sanctum', 'active_account', 'super_adm
     Route::get('stats', [AdminOverviewController::class, 'stats']);
     Route::get('requests', [AdminOverviewController::class, 'requests']);
     Route::get('requests/{request}', [AdminOverviewController::class, 'show']);
+    Route::patch('requests/{request}/pickup-office', [PickupController::class, 'repointOffice']);
     Route::get('audit-log', [AdminOverviewController::class, 'audit']);
     Route::get('administrative-actions', [AdministrativeActionController::class, 'index']);
 });
