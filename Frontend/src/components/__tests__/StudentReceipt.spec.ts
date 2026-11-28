@@ -113,12 +113,12 @@ describe('StudentReceiptCard', () => {
     expect(wrapper.text().toLowerCase()).not.toContain('mark as collected')
   })
 
-  it('tells the student the receipt is not available yet when none exists', () => {
+  it('tells the student to contact the office when the request has no receipt', () => {
     const wrapper = mount(StudentReceiptCard, {
       props: { request: makeRequest({ receipt: null }) }
     })
 
-    expect(wrapper.text()).toContain('Your receipt will appear here')
+    expect(wrapper.text()).toContain('no receipt on file')
     expect(wrapper.find('button').exists()).toBe(false)
   })
 })

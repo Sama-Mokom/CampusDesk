@@ -190,6 +190,26 @@ class ReceiptIssuanceTest extends TestCase
         $this->assertNull($request->receipt);
     }
 
+    public function test_the_student_request_endpoint_returns_the_receipt(): void
+    {
+        $request = $this->requestWithStages($this->requestType());
+        $this->resolveFirstStage($request);
+
+        $receipt = $request->fresh()->receipt;
+
+        Sanctum::actingAs($this->student);
+
+        $response = $this->getJson("/api/requests/{$request->id}")->assertOk();
+
+        // The key must be present and populated: the student's Collection card is
+        // driven entirely by this payload, and a missing key renders as "no
+        // receipt" for a request that has one.
+        $response->assertJsonPath('data.receipt.code', $receipt->receiptCode());
+        $this->assertNotNull($response->json('data.receipt.download_url'));
+        $this->assertArrayHasKey('pickup', $response->json('data'));
+        $this->assertNull($response->json('data.pickup'));
+    }
+
     public function test_a_request_approved_through_the_api_can_be_downloaded_as_a_pdf(): void
     {
         $request = $this->requestWithStages($this->requestType());

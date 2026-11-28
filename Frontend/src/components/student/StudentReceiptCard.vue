@@ -104,7 +104,8 @@ async function download() {
     </div>
 
     <p v-else class="text-sm text-muted">
-      Your receipt will appear here once your document is ready.
+      This request has no receipt on file. Contact the collection office before
+      visiting.
     </p>
 
     <p class="mt-4 text-sm text-muted">

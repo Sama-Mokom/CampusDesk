@@ -62,16 +62,19 @@ class RequestResource extends JsonResource
                     ? $this->requestType?->collection_instructions
                     : null,
             ] : null,
-            'receipt'                  => $this->whenLoaded('receipt', fn () => $this->receipt ? [
+            // Always present, null when absent. A key that disappears when the
+            // relation is not eager-loaded makes the client render "no receipt"
+            // for a request that has one.
+            'receipt'                  => $this->receipt ? [
                 'code'         => $this->receipt->receiptCode(),
                 'issued_at'    => $this->receipt->issued_at,
                 'download_url' => url("/api/requests/{$this->id}/receipt.pdf"),
-            ] : null),
-            'pickup'                   => $this->whenLoaded('pickupRecord', fn () => $this->pickupRecord ? [
+            ] : null,
+            'pickup'                   => $this->pickupRecord ? [
                 'collected_at'     => $this->pickupRecord->collected_at,
                 'office_name'      => $this->pickupRecord->office_name_snapshot,
                 'received_by_note' => $this->pickupRecord->received_by_note,
-            ] : null),
+            ] : null,
             'stages'                   => RequestStageResource::collection($this->whenLoaded('requestStages')),
             'status_history'           => $this->whenLoaded('statusHistories'),
             'payments'                 => PaymentResource::collection($this->whenLoaded('payments')),

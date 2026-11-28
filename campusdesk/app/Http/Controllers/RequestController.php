@@ -29,6 +29,8 @@ class RequestController extends Controller
                     'statusHistories',
                     'payments',
                     'pendingUpgradeTier',
+                    'receipt',
+                    'pickupRecord',
                 ])
                 ->latest()
                 ->get()
@@ -116,6 +118,8 @@ class RequestController extends Controller
                 'statusHistories',
                 'payments',
                 'pendingUpgradeTier',
+                'receipt',
+                'pickupRecord',
             ])
         );
     }
@@ -253,6 +257,8 @@ class RequestController extends Controller
                     'statusHistories',
                     'payments',
                     'pendingUpgradeTier',
+                    'receipt',
+                    'pickupRecord',
                 ])
             );
         });
