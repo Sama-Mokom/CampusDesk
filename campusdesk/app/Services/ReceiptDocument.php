@@ -41,6 +41,12 @@ class ReceiptDocument
             'timezone'    => config('receipts.timezone'),
             'dateFormat'  => config('receipts.date_format'),
             'generatedAt' => now()->setTimezone(config('receipts.timezone')),
-        ])->setPaper($format, 'portrait')->output();
+        ])
+            // Without subsetting, dompdf embeds the whole DejaVu families and a
+            // one-page receipt becomes ~1.1 MB. Mail sandboxes cap attachment
+            // sizes, so the PDF silently never reaches the student.
+            ->setOption('isFontSubsettingEnabled', true)
+            ->setPaper($format, 'portrait')
+            ->output();
     }
 }

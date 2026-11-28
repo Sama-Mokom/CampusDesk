@@ -202,6 +202,22 @@ class ReceiptPdfTest extends TestCase
         $this->assertMatchesRegularExpression('/^CD-\d{4}-/', $response->json('data.receipt.code'));
     }
 
+    public function test_the_receipt_pdf_stays_small_enough_to_email(): void
+    {
+        $request = $this->readyRequest();
+
+        $pdf = app(\App\Services\ReceiptDocument::class)->pdf($request, 'a5');
+
+        // Font subsetting keeps this near 32 KB. Without it, dompdf embeds the
+        // full faces and the attachment grows past 1 MB, which mail sandboxes
+        // drop silently.
+        $this->assertLessThan(
+            200 * 1024,
+            strlen($pdf),
+            'Receipt PDF grew past the size expected for email delivery.',
+        );
+    }
+
     public function test_template_renders_the_document_content(): void
     {
         $html = view('receipts.pickup', [
