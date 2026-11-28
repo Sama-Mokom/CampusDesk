@@ -71,6 +71,7 @@ Route::middleware(['auth:sanctum', 'active_account', 'dept_admin', 'throttle:60,
 // Counter work: any staff member, scoped to their own departments in the controller.
 Route::middleware(['auth:sanctum', 'active_account', 'staff', 'throttle:60,1'])->group(function () {
     Route::get('/pickup/receipts/{code}', [PickupController::class, 'lookup'])->middleware('throttle:30,1');
+    Route::post('/pickup/handovers', [PickupController::class, 'handover']);
 });
 
 Route::prefix('admin')->middleware(['auth:sanctum', 'active_account', 'super_admin', 'throttle:60,1'])->group(function () {
