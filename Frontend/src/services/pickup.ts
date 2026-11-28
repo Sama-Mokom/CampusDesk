@@ -1,5 +1,5 @@
 import api from './api'
-import type { HandoverResult, PickupLookup } from '@/types'
+import type { AwaitingPickupRow, HandoverResult, PickupLookup } from '@/types'
 
 /**
  * GET /pickup/receipts/{code}
@@ -22,4 +22,13 @@ export async function handOverReceipt(payload: {
 }): Promise<HandoverResult> {
   const response = await api.post('/pickup/handovers', payload)
   return response.data
+}
+
+/**
+ * GET /pickup/awaiting
+ * Read-only list of what this office is holding.
+ */
+export async function fetchAwaitingPickups(): Promise<AwaitingPickupRow[]> {
+  const response = await api.get('/pickup/awaiting')
+  return response.data.data
 }

@@ -65,6 +65,14 @@ function formatWhen(value?: string | null) {
     <p v-if="success" class="feedback-success mt-4" role="status">{{ success }}</p>
 
     <div v-if="result" class="mt-6 space-y-4">
+      <p class="text-sm text-muted">
+        Receipt
+        <span class="font-mono font-semibold text-heading">{{
+          result.receipt.code
+        }}</span>
+        · issued {{ formatWhen(result.receipt.issued_at) }}
+      </p>
+
       <div class="rounded-xl border border-subtle p-4">
         <p class="text-xs font-semibold uppercase tracking-wide text-muted">
           Student

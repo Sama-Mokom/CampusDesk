@@ -6,10 +6,15 @@ import type { PickupLookup, User } from '@/types'
 
 vi.mock('@/services/pickup', () => ({
   lookupReceipt: vi.fn(),
-  handOverReceipt: vi.fn()
+  handOverReceipt: vi.fn(),
+  fetchAwaitingPickups: vi.fn()
 }))
 
-import { handOverReceipt, lookupReceipt } from '@/services/pickup'
+import {
+  fetchAwaitingPickups,
+  handOverReceipt,
+  lookupReceipt
+} from '@/services/pickup'
 
 const lookup: PickupLookup = {
   state: 'ready',
@@ -76,6 +81,18 @@ describe('PickupPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useAuth().clearAuth()
+    vi.mocked(fetchAwaitingPickups).mockResolvedValue([
+      {
+        request_id: 12,
+        document_type: 'Transcript Request',
+        tier: 'Standard',
+        student_name: 'Nkeng Sama Mokom',
+        matricule: 'FE24A001',
+        ready_at: '2026-11-27T12:00:00Z',
+        age_days: 40,
+        aged: true
+      }
+    ])
   })
 
   it('looks up a typed receipt code and shows who it belongs to', async () => {
@@ -167,5 +184,30 @@ describe('PickupPage', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain(
       'No receipt found for your office.'
     )
+  })
+
+  it('lists awaiting pickups with the age and reveals the name in the DOM', async () => {
+    const wrapper = await mountPage()
+
+    expect(wrapper.text()).toContain('Transcript Request')
+    expect(wrapper.text()).toContain('FE24A001')
+    expect(wrapper.text()).toContain('40 days')
+    expect(wrapper.text()).toContain('(aged)')
+    expect(wrapper.find('[role="tooltip"]').text()).toBe('Nkeng Sama Mokom')
+  })
+
+  it('keeps the receipt code out of the awaiting list even after a lookup', async () => {
+    vi.mocked(lookupReceipt).mockResolvedValue(lookup)
+
+    const wrapper = await mountPage()
+    await wrapper.get('#receipt-code').setValue('4F7QK2')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    // The code belongs to the verification panel, never to the drawer list.
+    expect(wrapper.text()).toContain('CD-2026-4F7QK2')
+
+    const section = wrapper.get('#pickup-awaiting-title').element.closest('section')
+    expect(section?.innerHTML ?? '').not.toContain('CD-2026-4F7QK2')
   })
 })

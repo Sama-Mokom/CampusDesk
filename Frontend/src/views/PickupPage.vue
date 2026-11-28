@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PageHeader from '@/components/ui/PageHeader.vue'
 import PickupVerifyPanel from '@/components/pickup/PickupVerifyPanel.vue'
+import PickupAwaitingTable from '@/components/pickup/PickupAwaitingTable.vue'
 </script>
 
 <template>
@@ -12,5 +13,6 @@ import PickupVerifyPanel from '@/components/pickup/PickupVerifyPanel.vue'
     />
 
     <PickupVerifyPanel />
+    <PickupAwaitingTable />
   </div>
 </template>
