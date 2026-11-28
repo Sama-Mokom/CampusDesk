@@ -2,11 +2,16 @@
 import { onMounted, ref } from 'vue'
 import { fetchAwaitingPickups } from '@/services/pickup'
 import { parseApiError } from '@/utils/error'
+import PickupOverrideDialog from './PickupOverrideDialog.vue'
 import type { AwaitingPickupRow } from '@/types'
+
+const props = defineProps<{ canOverride: boolean }>()
 
 const rows = ref<AwaitingPickupRow[]>([])
 const loading = ref(true)
 const error = ref('')
+const message = ref('')
+const overrideRow = ref<AwaitingPickupRow | null>(null)
 
 function formatDate(value?: string | null) {
   if (!value) return '—'
@@ -29,6 +34,16 @@ async function load() {
   }
 }
 
+function askOverride(row: AwaitingPickupRow) {
+  if (!props.canOverride) return
+  overrideRow.value = row
+}
+
+async function onReleased(text: string) {
+  message.value = text
+  await load()
+}
+
 onMounted(load)
 </script>
 
@@ -49,6 +64,7 @@ onMounted(load)
       </button>
     </div>
 
+    <p v-if="message" class="feedback-success mt-4" role="status">{{ message }}</p>
     <p v-if="error" class="feedback-error mt-4" role="alert">
       {{ error }}
       <button type="button" class="btn-secondary mt-3" @click="load">
@@ -70,6 +86,9 @@ onMounted(load)
             <th scope="col" class="py-2 pr-4">Matricule</th>
             <th scope="col" class="py-2 pr-4">Ready</th>
             <th scope="col" class="py-2 pr-4">Waiting</th>
+            <th v-if="canOverride" scope="col" class="py-2">
+              <span class="sr-only">Actions</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -98,10 +117,26 @@ onMounted(load)
               {{ row.age_days }} {{ row.age_days === 1 ? 'day' : 'days' }}
               <span v-if="row.aged" class="ml-1 font-semibold">(aged)</span>
             </td>
+            <td v-if="canOverride" class="py-3">
+              <button
+                type="button"
+                class="btn-secondary text-xs"
+                @click="askOverride(row)"
+              >
+                Release without receipt
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    <PickupOverrideDialog
+      :open="overrideRow !== null"
+      :row="overrideRow"
+      @close="overrideRow = null"
+      @released="onReleased"
+    />
   </section>
 </template>
 

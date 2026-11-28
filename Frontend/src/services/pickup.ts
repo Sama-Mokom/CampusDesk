@@ -32,3 +32,31 @@ export async function fetchAwaitingPickups(): Promise<AwaitingPickupRow[]> {
   const response = await api.get('/pickup/awaiting')
   return response.data.data
 }
+
+/**
+ * POST /pickup/handovers/override
+ * Administrator-only release without a presented receipt.
+ */
+export async function overrideHandover(payload: {
+  request_id: number
+  reason: string
+  received_by_note?: string | null
+}): Promise<HandoverResult> {
+  const response = await api.post('/pickup/handovers/override', payload)
+  return response.data
+}
+
+/**
+ * PATCH /admin/requests/{id}/pickup-office
+ * Super Admin only: move one request to a different collection office.
+ */
+export async function repointPickupOffice(
+  requestId: number,
+  payload: { pickup_department_id: number; reason: string }
+): Promise<unknown> {
+  const response = await api.patch(
+    `/admin/requests/${requestId}/pickup-office`,
+    payload
+  )
+  return response.data
+}

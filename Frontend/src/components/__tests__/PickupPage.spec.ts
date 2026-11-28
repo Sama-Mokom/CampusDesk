@@ -7,13 +7,15 @@ import type { PickupLookup, User } from '@/types'
 vi.mock('@/services/pickup', () => ({
   lookupReceipt: vi.fn(),
   handOverReceipt: vi.fn(),
-  fetchAwaitingPickups: vi.fn()
+  fetchAwaitingPickups: vi.fn(),
+  overrideHandover: vi.fn()
 }))
 
 import {
   fetchAwaitingPickups,
   handOverReceipt,
-  lookupReceipt
+  lookupReceipt,
+  overrideHandover
 } from '@/services/pickup'
 
 const lookup: PickupLookup = {
@@ -209,5 +211,57 @@ describe('PickupPage', () => {
 
     const section = wrapper.get('#pickup-awaiting-title').element.closest('section')
     expect(section?.innerHTML ?? '').not.toContain('CD-2026-4F7QK2')
+  })
+
+  it('never offers an override to plain staff', async () => {
+    const wrapper = await mountPage(null)
+
+    expect(wrapper.text()).not.toContain('Release without receipt')
+  })
+
+  it('requires the matricule and a reason before an admin can override', async () => {
+    vi.mocked(overrideHandover).mockResolvedValue({
+      message: 'Document handed over without a receipt.',
+      pickup: {
+        request_id: 12,
+        collected_at: '2026-11-27T15:00:00Z',
+        office_name: 'Transcripts & Records',
+        handed_over_by: 'Staff Bob',
+        received_by_note: null,
+        is_override: true
+      }
+    })
+
+    const wrapper = await mountPage('dept_admin')
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Release without receipt')!
+      .trigger('click')
+    await flushPromises()
+
+    const release = () =>
+      wrapper
+        .findAll('dialog button')
+        .find((button) => button.text() === 'Release document')!
+
+    expect(release().attributes('disabled')).toBeDefined()
+
+    await wrapper.get('#override-matricule').setValue('FE24A001')
+    await wrapper
+      .get('#override-reason')
+      .setValue('Student phone was stolen and the receipt was lost.')
+    await flushPromises()
+
+    expect(release().attributes('disabled')).toBeUndefined()
+
+    await release().trigger('click')
+    await flushPromises()
+
+    expect(overrideHandover).toHaveBeenCalledWith({
+      request_id: 12,
+      reason: 'Student phone was stolen and the receipt was lost.',
+      received_by_note: null
+    })
   })
 })

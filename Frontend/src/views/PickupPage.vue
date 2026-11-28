@@ -1,7 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useAuth } from '@/composables/useAuth'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import PickupVerifyPanel from '@/components/pickup/PickupVerifyPanel.vue'
 import PickupAwaitingTable from '@/components/pickup/PickupAwaitingTable.vue'
+
+const { user } = useAuth()
+
+const canOverride = computed(
+  () => user.value?.staff_profile?.admin_level === 'dept_admin'
+)
 </script>
 
 <template>
@@ -13,6 +21,6 @@ import PickupAwaitingTable from '@/components/pickup/PickupAwaitingTable.vue'
     />
 
     <PickupVerifyPanel />
-    <PickupAwaitingTable />
+    <PickupAwaitingTable :can-override="canOverride" />
   </div>
 </template>
