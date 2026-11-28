@@ -4,6 +4,7 @@ namespace App\Mail;
 
 use App\Models\User;
 use App\Models\Request as DocumentRequest;
+use App\Services\ReceiptDocument;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
@@ -79,7 +80,29 @@ class RequestStatusUpdated extends Mailable
      */
     public function attachments(): array
     {
-        return [];
+        if ($this->newStatus !== 'ready') {
+            return [];
+        }
+
+        $receipt = $this->documentRequest->receipt;
+
+        if ($receipt === null) {
+            return [];
+        }
+
+        try {
+            $pdf = app(ReceiptDocument::class)->pdf($this->documentRequest, 'a5');
+        } catch (\Throwable $exception) {
+            // A broken PDF must never cost the student their notification.
+            report($exception);
+
+            return [];
+        }
+
+        return [
+            Attachment::fromData(fn () => $pdf, 'receipt-'.$receipt->code.'.pdf')
+                ->withMime('application/pdf'),
+        ];
     }
 
     /** @return array{label: string, message: string, next_step: string, color: string, background: string} */
@@ -91,7 +114,8 @@ class RequestStatusUpdated extends Mailable
             'in_review' => ['label' => 'In review', 'message' => 'A member of staff has started reviewing your request.', 'next_step' => 'No action is needed right now. We will email you when there is another update.', 'color' => '#2563eb', 'background' => '#dbeafe'],
             'approved' => ['label' => 'Stage approved', 'message' => 'A processing stage for your request has been approved.', 'next_step' => 'Your request will continue through the remaining review steps. We will let you know when it is ready for collection.', 'color' => '#047857', 'background' => '#d1fae5'],
             'rejected' => ['label' => 'Action needed', 'message' => 'Your request could not be approved at this stage.', 'next_step' => 'Review the note below, then open CampusDesk to check your request and reopen it if appropriate.', 'color' => '#b91c1c', 'background' => '#fee2e2'],
-            'ready' => ['label' => 'Ready for collection', 'message' => 'Your document is ready to be collected.', 'next_step' => 'Open CampusDesk for the collection details before visiting the relevant office.', 'color' => '#0f766e', 'background' => '#ccfbf1'],
+            'ready' => ['label' => 'Ready for collection', 'message' => 'Your document is ready to be collected.', 'next_step' => 'Download your pickup receipt from CampusDesk and bring it, together with your student ID card, to the collection office shown on it.', 'color' => '#0f766e', 'background' => '#ccfbf1'],
+            'collected' => ['label' => 'Collected', 'message' => 'Your document has been handed over at the collection office.', 'next_step' => 'Keep your pickup receipt for your records. No further action is needed.', 'color' => '#334155', 'background' => '#e2e8f0'],
             default => ['label' => Str::of($status)->replace('_', ' ')->title()->toString(), 'message' => 'There has been an update to your request.', 'next_step' => 'Open CampusDesk to view the latest details.', 'color' => '#475569', 'background' => '#e2e8f0'],
         };
     }

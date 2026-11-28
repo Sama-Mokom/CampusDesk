@@ -190,6 +190,20 @@ class ReceiptIssuanceTest extends TestCase
         $this->assertNull($request->receipt);
     }
 
+    public function test_a_request_approved_through_the_api_can_be_downloaded_as_a_pdf(): void
+    {
+        $request = $this->requestWithStages($this->requestType());
+
+        $this->resolveFirstStage($request);
+
+        Sanctum::actingAs($this->student);
+
+        $response = $this->get("/api/requests/{$request->id}/receipt.pdf");
+
+        $response->assertOk();
+        $this->assertStringStartsWith('%PDF', $response->getContent());
+    }
+
     public function test_receipt_label_uses_the_year_in_the_receipt_timezone(): void
     {
         config(['receipts.timezone' => 'Africa/Douala']);

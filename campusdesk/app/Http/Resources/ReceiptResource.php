@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use Illuminate\Support\Carbon;
 
 /**
  * Shapes the single source of receipt truth used by both the JSON endpoint and
@@ -23,9 +24,11 @@ class ReceiptResource extends JsonResource
             ->sortBy('id')
             ->values();
 
-        $readyAt = $document->relationLoaded('statusHistories')
+        // StatusHistory does not cast changed_at, so parse whatever the row holds.
+        $readyAtRaw = $document->relationLoaded('statusHistories')
             ? $document->statusHistories->where('new_status', 'ready')->sortByDesc('changed_at')->first()?->changed_at
             : null;
+        $readyAt = $readyAtRaw === null ? null : Carbon::parse($readyAtRaw);
 
         return [
             'receipt' => [
