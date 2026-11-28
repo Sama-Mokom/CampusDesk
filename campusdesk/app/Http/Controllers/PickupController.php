@@ -3,9 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\PickupHandoverRequest;
+use App\Http\Resources\AwaitingPickupResource;
 use App\Http\Resources\PickupLookupResource;
 use App\Http\Resources\PickupRecordResource;
 use App\Models\Receipt;
+use App\Models\Request as DocumentRequest;
+use App\Models\StatusHistory;
 use App\Services\PickupHandoverService;
 use Illuminate\Http\Request;
 
@@ -46,6 +49,36 @@ class PickupController extends Controller
             'message' => 'Document handed over.',
             'pickup'  => new PickupRecordResource($record),
         ]);
+    }
+
+    /**
+     * GET /api/pickup/awaiting
+     *
+     * Read-only on purpose: releasing documents happens only through a receipt
+     * lookup, so this list shows what is in the drawer without becoming a way to
+     * bypass the receipt.
+     */
+    public function awaiting(Request $httpRequest)
+    {
+        $departmentIds = $httpRequest->user()->staffDepartmentIds();
+
+        $rows = DocumentRequest::query()
+            ->where('status', DocumentRequest::STATUS_READY)
+            ->whereIn('pickup_department_id', $departmentIds)
+            ->with(['requestType', 'student.studentProfile'])
+            ->addSelect([
+                'ready_at' => StatusHistory::query()
+                    ->select('changed_at')
+                    ->whereColumn('request_id', 'requests.id')
+                    ->where('new_status', DocumentRequest::STATUS_READY)
+                    ->orderByDesc('changed_at')
+                    ->limit(1),
+            ])
+            ->get()
+            ->sortBy(fn (DocumentRequest $row) => $row->ready_at ?? $row->updated_at)
+            ->values();
+
+        return AwaitingPickupResource::collection($rows);
     }
 
     private function receiptFor(string $code): Receipt
