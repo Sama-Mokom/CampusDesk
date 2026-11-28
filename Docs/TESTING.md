@@ -7,7 +7,7 @@
 Automated tests cover authentication, account disablement and credential remediation, the request lifecycle, department administration, the Super Admin API, in-app notifications, push notifications and WebSocket invalidations, attachment storage/access, pickup receipts and handovers, routed role pages, and shared frontend interactions.
 
 Current test suite baseline:
-- `php artisan test`: **219 tests passed (1129 assertions)**.
+- `php artisan test`: **224 tests passed (1146 assertions)**.
 - `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).

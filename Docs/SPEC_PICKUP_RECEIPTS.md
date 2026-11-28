@@ -725,11 +725,19 @@ Built as specified, on `feat/pickup-receipts`, one commit per task. Notes worth 
   and the email attachment; `receipts:backfill` is a command rather than a migration step;
   and `RequestReceiptObserver` only fires on Eloquent model events, so a mass update to
   `ready` would skip issuance (documented in `ReceiptIssuanceTest`).
-- **Two defects caught by tests rather than review:** `status_history.changed_at` is not cast,
-  so rendering `receipt.ready_at` for a genuinely approved request threw — found by the
-  end-to-end test that approves through the API and then downloads the PDF. And the
-  verification panel originally did not display the receipt number it had just resolved,
-  found by a test asserting the code appears in the panel but never in the awaiting list.
+- **Three defects caught by testing and the browser pass, not by review:**
+  `status_history.changed_at` is not cast, so rendering `receipt.ready_at` for a genuinely
+  approved request threw — found by the end-to-end test that approves through the API and
+  then downloads the PDF. The verification panel did not display the receipt number it had
+  just resolved — found by a test asserting the code appears in the panel but never in the
+  awaiting list. And `RequestResource` exposed `receipt` through `whenLoaded`, so the student
+  request endpoint silently omitted the key and the Collection card showed "no receipt" for a
+  request that had one — found in the browser, fixed at both layers (relations are loaded, and
+  the keys are always present).
+- **The receipt PDF must stay small.** Without font subsetting dompdf embeds the full DejaVu
+  families and a one-page receipt is 1.1 MB; a mail sandbox dropped the part silently while
+  the body still claimed it was attached. Subsetting brings it to 32 KB, and
+  `ReceiptPdfTest` fails if it grows past 200 KB.
 - **Not yet verified:** the manual verification script has not been run in a browser; it is
   deferred to the T21 staging pass. Pint has not been run locally (requires PHP ^8.3; the
   machine has 8.2.12).
