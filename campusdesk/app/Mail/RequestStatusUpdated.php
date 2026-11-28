@@ -29,6 +29,10 @@ class RequestStatusUpdated extends Mailable
     public string $requestReference;
     public string $dashboardUrl;
     public ?string $staffNote;
+    public ?string $receiptFileName = null;
+
+    /** Rendered once, so the attachment and the email body cannot disagree. */
+    private ?string $receiptPdf = null;
 
     /**
      * Create a new message instance.
@@ -51,6 +55,35 @@ class RequestStatusUpdated extends Mailable
         $this->statusColor = $status['color'];
         $this->statusBackground = $status['background'];
         $this->staffNote = $this->latestStaffNote();
+        $this->prepareReceipt();
+    }
+
+    /**
+     * Render the pickup receipt now, so the attachment and the body agree and a
+     * failure is reported once rather than twice.
+     */
+    private function prepareReceipt(): void
+    {
+        $this->receiptPdf = null;
+        $this->receiptFileName = null;
+
+        if ($this->newStatus !== 'ready') {
+            return;
+        }
+
+        $receipt = $this->documentRequest->receipt;
+
+        if ($receipt === null) {
+            return;
+        }
+
+        try {
+            $this->receiptPdf = app(ReceiptDocument::class)->pdf($this->documentRequest, 'a5');
+            $this->receiptFileName = 'receipt-'.$receipt->code.'.pdf';
+        } catch (\Throwable $exception) {
+            // A broken PDF must never cost the student their notification.
+            report($exception);
+        }
     }
 
     /**
@@ -80,27 +113,12 @@ class RequestStatusUpdated extends Mailable
      */
     public function attachments(): array
     {
-        if ($this->newStatus !== 'ready') {
-            return [];
-        }
-
-        $receipt = $this->documentRequest->receipt;
-
-        if ($receipt === null) {
-            return [];
-        }
-
-        try {
-            $pdf = app(ReceiptDocument::class)->pdf($this->documentRequest, 'a5');
-        } catch (\Throwable $exception) {
-            // A broken PDF must never cost the student their notification.
-            report($exception);
-
+        if ($this->receiptPdf === null || $this->receiptFileName === null) {
             return [];
         }
 
         return [
-            Attachment::fromData(fn () => $pdf, 'receipt-'.$receipt->code.'.pdf')
+            Attachment::fromData(fn () => $this->receiptPdf, $this->receiptFileName)
                 ->withMime('application/pdf'),
         ];
     }

@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\ReceiptDocument;
 use App\Services\RequestStatusNotificationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -90,6 +91,61 @@ class ReceiptNotificationTest extends TestCase
         $this->assertSame('application/pdf', $attachments[0]->mime);
     }
 
+    public function test_the_sent_message_actually_carries_the_pdf_part(): void
+    {
+        // Prove the attachment survives MIME building, not just attachments().
+        $mailer = Mail::mailer('array');
+        $mailer->to($this->student)->send(
+            new RequestStatusUpdated($this->student, $this->request, 'ready')
+        );
+
+        $messages = $mailer->getSymfonyTransport()->messages();
+        $this->assertCount(1, $messages);
+
+        $email = $messages[0]->getOriginalMessage();
+        $attachments = $email->getAttachments();
+
+        $this->assertCount(1, $attachments);
+        $this->assertSame(
+            'receipt-'.$this->request->receipt->code.'.pdf',
+            $attachments[0]->getFilename()
+        );
+        $this->assertSame('application/pdf', $attachments[0]->getContentType());
+    }
+
+    public function test_the_email_body_names_the_attached_receipt(): void
+    {
+        $mail = new RequestStatusUpdated($this->student, $this->request, 'ready');
+
+        $html = $mail->render();
+
+        $this->assertStringContainsString('YOUR PICKUP RECEIPT IS ATTACHED', $html);
+        $this->assertStringContainsString($mail->receiptFileName, $html);
+    }
+
+    public function test_the_queued_job_sends_the_attachment(): void
+    {
+        // The production path: the job builds the mailable inside the worker.
+        config(['mail.default' => 'array']);
+
+        (new \App\Jobs\SendRequestStatusNotification(
+            $this->student,
+            $this->request,
+            'ready',
+        ))->handle();
+
+        $messages = Mail::mailer('array')->getSymfonyTransport()->messages();
+        $this->assertCount(1, $messages);
+
+        $attachments = $messages[0]->getOriginalMessage()->getAttachments();
+
+        $this->assertCount(1, $attachments);
+        $this->assertSame(
+            'receipt-'.$this->request->receipt->code.'.pdf',
+            $attachments[0]->getFilename()
+        );
+    }
+
     public function test_non_ready_statuses_carry_no_attachment(): void
     {
         $mail = new RequestStatusUpdated($this->student, $this->request, 'collected');
@@ -106,6 +162,11 @@ class ReceiptNotificationTest extends TestCase
         $mail = new RequestStatusUpdated($this->student, $this->request, 'ready');
 
         $this->assertCount(0, $mail->attachments());
+        // The body must not promise an attachment that is not there.
+        $this->assertStringNotContainsString(
+            'YOUR PICKUP RECEIPT IS ATTACHED',
+            $mail->render(),
+        );
     }
 
     public function test_collected_notification_names_the_office(): void

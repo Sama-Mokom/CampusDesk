@@ -37,6 +37,14 @@
                         @endif
 
                         <p style="margin:24px 0 0; color:#475569; font-size:15px; line-height:23px;">{{ $nextStep }}</p>
+
+                        @if ($receiptFileName)
+                            <div style="margin-top:20px; padding:16px; border:1px solid #99f6e4; border-radius:10px; background-color:#f0fdfa;">
+                                <p style="margin:0 0 6px; color:#0f766e; font-size:13px; font-weight:700; letter-spacing:0.4px;">YOUR PICKUP RECEIPT IS ATTACHED</p>
+                                <p style="margin:0; color:#334155; font-size:15px; line-height:23px;">Open <strong>{{ $receiptFileName }}</strong>, print it or show it on your phone, and present it with your student ID card at the collection office.</p>
+                            </div>
+                        @endif
+
                         <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin-top:24px;"><tr><td style="border-radius:8px; background-color:#475569;"><a href="{{ $dashboardUrl }}" style="display:inline-block; padding:12px 18px; color:#ffffff; font-size:15px; font-weight:700; line-height:20px; text-decoration:none;">View request in CampusDesk</a></td></tr></table>
                     </div>
                 </td></tr>
