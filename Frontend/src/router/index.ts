@@ -87,6 +87,11 @@ export const router = createRouter({
           path: 'cases',
           name: 'staff-cases',
           component: () => import('@/views/staff/StaffCasesPage.vue')
+        },
+        {
+          path: 'pickup',
+          name: 'staff-pickup',
+          component: () => import('@/views/PickupPage.vue')
         }
       ]
     },
@@ -106,6 +111,11 @@ export const router = createRouter({
           name: 'dept-admin-requests',
           component: () =>
             import('@/views/dept-admin/DeptAdminRequestsPage.vue')
+        },
+        {
+          path: 'pickup',
+          name: 'dept-admin-pickup',
+          component: () => import('@/views/PickupPage.vue')
         }
       ]
     },

@@ -252,6 +252,68 @@ export interface PickupSummary {
   received_by_note?: string | null
 }
 
+/** One row of the collection office's read-only awaiting-pickup list. */
+export interface AwaitingPickupRow {
+  request_id: number
+  document_type: string
+  tier: string
+  student_name: string
+  matricule: string
+  ready_at: string
+  age_days: number
+  aged: boolean
+}
+
+/** The full verification payload returned for a receipt code. */
+export interface PickupLookup {
+  state: 'ready' | 'collected'
+  receipt: { code: string; issued_at: string }
+  student: {
+    name: string
+    matricule: string
+    level: string
+    programme: string
+    department: string
+    faculty: string
+  }
+  document: {
+    request_id: number
+    type: string
+    tier: string
+    submitted_at: string
+    ready_at: string | null
+  }
+  payments: {
+    type: string
+    reference: string
+    amount: number
+    currency: string
+    paid_at: string | null
+  }[]
+  total_paid: number
+  currency: string
+  office: { id: number; name: string; instructions: string | null }
+  pickup: {
+    collected_at: string
+    office_name: string
+    handed_over_by: string
+    received_by_note: string | null
+    is_override: boolean
+  } | null
+}
+
+export interface HandoverResult {
+  message: string
+  pickup: {
+    request_id: number
+    collected_at: string
+    office_name: string
+    handed_over_by: string
+    received_by_note: string | null
+    is_override: boolean
+  }
+}
+
 export interface Request {
   id: number
   request_type: string
