@@ -9,6 +9,7 @@ use App\Http\Controllers\DeptAdminController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PaymentWebhookController;
+use App\Http\Controllers\PickupController;
 use App\Http\Controllers\ReferenceDataController;
 use App\Http\Controllers\ReceiptController;
 use App\Http\Controllers\RequestController;
@@ -65,6 +66,11 @@ Route::middleware(['auth:sanctum', 'active_account', 'staff', 'throttle:60,1'])-
 Route::middleware(['auth:sanctum', 'active_account', 'dept_admin', 'throttle:60,1'])->group(function () {
     Route::get('/dept-admin/requests', [DeptAdminController::class, 'index']);
     Route::patch('/dept-admin/stages/{stage}/reassign', [DeptAdminController::class, 'reassign']);
+});
+
+// Counter work: any staff member, scoped to their own departments in the controller.
+Route::middleware(['auth:sanctum', 'active_account', 'staff', 'throttle:60,1'])->group(function () {
+    Route::get('/pickup/receipts/{code}', [PickupController::class, 'lookup'])->middleware('throttle:30,1');
 });
 
 Route::prefix('admin')->middleware(['auth:sanctum', 'active_account', 'super_admin', 'throttle:60,1'])->group(function () {

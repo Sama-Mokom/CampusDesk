@@ -65,6 +65,17 @@ class User extends Authenticatable
         return $this->hasMany(Notification::class);
     }
 
+    /**
+     * Department ids this staff member is assigned to. Empty for students.
+     *
+     * @return \Illuminate\Support\Collection<int, int>
+     */
+    public function staffDepartmentIds(): \Illuminate\Support\Collection
+    {
+        return $this->staffProfile?->departments->pluck('id')->map(fn ($id) => (int) $id)
+            ?? collect();
+    }
+
     protected function casts(): array
     {
         return [
