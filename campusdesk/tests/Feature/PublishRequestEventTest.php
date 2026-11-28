@@ -130,6 +130,7 @@ class PublishRequestEventTest extends TestCase
             'name' => "Request type {$suffix}",
             'description' => 'Queue slice request type.',
             'default_department_sequence' => [$department->id],
+            'pickup_department_id' => $department->id,
         ]);
 
         return [$student, $requestType];
@@ -277,6 +278,7 @@ class PublishRequestEventTest extends TestCase
             'name' => "Request type {$suffix}",
             'description' => 'Queue slice request type.',
             'default_department_sequence' => [$department->id],
+            'pickup_department_id' => $department->id,
         ]);
 
         return [$student, $requestType, $department];

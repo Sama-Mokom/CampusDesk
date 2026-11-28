@@ -44,6 +44,8 @@ class RequestTypeSeeder extends Seeder
                 [
                     'description'                  => 'Official academic transcript.',
                     'default_department_sequence'  => ['STUDENT_DEPARTMENT', 'FACULTY_RECORDS', $trdId],
+                    'pickup_department_id'         => $trdId,
+                    'collection_instructions'      => 'Transcripts & Records Desk, Records Office, first floor. Monday to Friday, 8:00–15:00. Bring this receipt and your student ID card.',
                 ]
             );
 
@@ -98,16 +100,22 @@ class RequestTypeSeeder extends Seeder
                     'name'        => 'Attestation of Enrollment',
                     'description' => 'Official attestation confirming current enrollment.',
                     'sequence'    => ['STUDENT_DEPARTMENT', 'FACULTY_RECORDS', $aoeId],
+                    'pickup'      => $aoeId,
+                    'instructions' => 'Enrollment Attestation Desk, Records Office, ground floor. Monday to Friday, 8:00–15:00. Bring this receipt and your student ID card.',
                 ],
                 [
                     'name'        => 'Attestation of Completion of Degree',
                     'description' => 'Official attestation confirming completion of degree.',
                     'sequence'    => ['STUDENT_DEPARTMENT', 'FACULTY_RECORDS', $aocId],
+                    'pickup'      => $aocId,
+                    'instructions' => 'Certificates Desk, Records Office, ground floor. Monday to Friday, 8:00–15:00. Bring this receipt and your student ID card.',
                 ],
                 [
                     'name'        => 'Correction of Transcript',
                     'description' => 'Request to correct errors on an issued transcript.',
                     'sequence'    => ['STUDENT_DEPARTMENT', 'FACULTY_RECORDS', $trdId],
+                    'pickup'      => $trdId,
+                    'instructions' => 'Transcripts & Records Desk, Records Office, first floor. Monday to Friday, 8:00–15:00. Bring this receipt and your student ID card.',
                 ],
             ];
 
@@ -117,6 +125,8 @@ class RequestTypeSeeder extends Seeder
                     [
                         'description'                 => $typeDef['description'],
                         'default_department_sequence' => $typeDef['sequence'],
+                        'pickup_department_id'        => $typeDef['pickup'],
+                        'collection_instructions'     => $typeDef['instructions'],
                     ]
                 );
 

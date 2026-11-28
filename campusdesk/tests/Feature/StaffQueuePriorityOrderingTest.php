@@ -30,6 +30,7 @@ class StaffQueuePriorityOrderingTest extends TestCase
             'name' => 'Transcript Request',
             'description' => 'Official academic transcript',
             'default_department_sequence' => [$dept->id],
+            'pickup_department_id' => $dept->id,
         ]);
 
         $normalTier = RequestTypeTier::create([

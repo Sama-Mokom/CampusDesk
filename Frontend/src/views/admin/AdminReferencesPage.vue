@@ -114,6 +114,15 @@
                 'No routing steps configured'
               }}
             </p>
+            <p
+              v-if="activeTab === 'request-types'"
+              class="mt-1 text-sm text-muted break-words"
+            >
+              Collect from:
+              <span class="font-medium text-body">{{
+                row.pickup_department?.name || 'not configured'
+              }}</span>
+            </p>
             <div
               v-if="activeTab === 'request-types' && row.tiers?.length"
               class="mt-2 flex flex-wrap gap-1.5"
@@ -271,6 +280,40 @@
                 class="input-field mt-1"
                 rows="3"
               />
+            </label>
+            <label class="block text-sm font-medium text-body"
+              >Collection office
+              <select
+                v-model="refForm.pickup_department_id"
+                class="input-field mt-1"
+              >
+                <option :value="null">Select an office…</option>
+                <option
+                  v-for="department in departments"
+                  :key="department.id"
+                  :value="department.id"
+                >
+                  {{ department.name }}
+                </option>
+              </select>
+              <span class="mt-1 block text-xs text-muted">
+                Where students collect this document. Copied onto each request
+                when it is submitted, so changing it later does not move
+                requests already in progress.
+              </span>
+            </label>
+            <label class="block text-sm font-medium text-body"
+              >Collection instructions
+              <textarea
+                v-model="refForm.collection_instructions"
+                class="input-field mt-1"
+                rows="2"
+                placeholder="e.g. Second floor, Block C. Monday to Friday, 8:00–15:00."
+              />
+              <span class="mt-1 block text-xs text-muted">
+                Printed on the student's pickup receipt, and shown on their
+                request page.
+              </span>
             </label>
             <div>
               <h3 class="text-sm font-semibold text-heading">

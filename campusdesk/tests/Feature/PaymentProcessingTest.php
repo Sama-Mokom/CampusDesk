@@ -79,6 +79,7 @@ class PaymentProcessingTest extends TestCase
             'name' => 'Certificate Request',
             'description' => 'Degree certificate',
             'default_department_sequence' => [$this->department->id],
+            'pickup_department_id' => $this->department->id,
         ]);
 
         $this->tier = RequestTypeTier::create([

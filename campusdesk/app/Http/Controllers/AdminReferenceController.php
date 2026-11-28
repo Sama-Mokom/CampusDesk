@@ -30,7 +30,7 @@ class AdminReferenceController extends Controller
         $model = $this->model($kind);
         $query = $model::query();
         if ($kind === 'request-types') {
-            $query->with('tiers');
+            $query->with(['tiers', 'pickupDepartment']);
         }
         $rows = $query->when($input['search'] ?? null, fn ($q, $term) => $q->where('name', 'like', '%'.$term.'%'))
             ->orderByDesc('created_at')->orderByDesc('id')->paginate($input['per_page'] ?? 20);
@@ -56,7 +56,7 @@ class AdminReferenceController extends Controller
             }
             return $created;
         });
-        return response()->json(['data' => $kind === 'request-types' ? $row->load('tiers') : $row], 201);
+        return response()->json(['data' => $kind === 'request-types' ? $row->load(['tiers', 'pickupDepartment']) : $row], 201);
     }
 
     public function update(Request $request, int $id)
@@ -97,7 +97,7 @@ class AdminReferenceController extends Controller
                 }
             }
         });
-        return response()->json(['data' => $kind === 'request-types' ? $row->fresh(['tiers']) : $row->fresh()]);
+        return response()->json(['data' => $kind === 'request-types' ? $row->fresh(['tiers', 'pickupDepartment']) : $row->fresh()]);
     }
 
     public function destroy(Request $request, int $id)
@@ -107,7 +107,7 @@ class AdminReferenceController extends Controller
         $row = $model::findOrFail($id);
         $used = match ($kind) {
             'faculties' => $row->departments()->exists() || $row->programmes()->exists() || StudentProfile::where('faculty_id', $id)->exists(),
-            'departments' => $row->programmes()->exists() || $row->requestStages()->exists() || $row->staffProfiles()->exists() || StudentProfile::where('department_id', $id)->exists() || $this->sequenceUses($id),
+            'departments' => $row->programmes()->exists() || $row->requestStages()->exists() || $row->staffProfiles()->exists() || StudentProfile::where('department_id', $id)->exists() || $this->sequenceUses($id) || $this->pickupOfficeUses($id),
             'programmes' => StudentProfile::where('programme_id', $id)->exists(),
             'request-types' => $row->requests()->exists(),
         };
@@ -141,6 +141,8 @@ class AdminReferenceController extends Controller
             'request-types' => [
                 'name' => [$partial, 'string', 'max:255'],
                 'description' => ['sometimes', 'nullable', 'string'],
+                'pickup_department_id' => ['sometimes', 'nullable', 'integer', 'exists:departments,id'],
+                'collection_instructions' => ['sometimes', 'nullable', 'string', 'max:1000'],
                 'default_department_sequence' => [$partial, 'array', 'min:1'],
                 'default_department_sequence.*' => ['required'],
                 'tiers' => ['sometimes', 'array', 'min:1'],
@@ -186,6 +188,15 @@ class AdminReferenceController extends Controller
             if (in_array($id, array_map(fn ($v) => is_numeric($v) ? (int) $v : $v, $type->default_department_sequence), true)) return true;
         }
         return false;
+    }
+
+    /**
+     * A department that hands documents over must not disappear while a request
+     * type still points students at it.
+     */
+    private function pickupOfficeUses(int $id): bool
+    {
+        return RequestType::where('pickup_department_id', $id)->exists();
     }
 
     private function guardRecordsDepartment(Department $row, array $data): void

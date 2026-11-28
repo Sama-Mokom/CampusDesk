@@ -44,7 +44,9 @@ export function useAdminReferences(kind: ReferenceKind) {
     degree_type: 'BACHELOR',
     description: '',
     default_department_sequence: [] as (number | string)[],
-    tiers: [] as RequestTypeTier[]
+    tiers: [] as RequestTypeTier[],
+    pickup_department_id: null as number | null,
+    collection_instructions: ''
   })
 
   let referenceVersion = 0
@@ -109,7 +111,9 @@ export function useAdminReferences(kind: ReferenceKind) {
       degree_type: 'BACHELOR',
       description: '',
       default_department_sequence: [],
-      tiers: []
+      tiers: [],
+      pickup_department_id: null,
+      collection_instructions: ''
     })
     if (row)
       Object.assign(refForm, row, {
@@ -189,6 +193,14 @@ export function useAdminReferences(kind: ReferenceKind) {
       formError.value = 'Add at least one routing step.'
       return
     }
+    if (
+      activeTab.value === 'request-types' &&
+      !refForm.pickup_department_id
+    ) {
+      formError.value =
+        'Choose the collection office where students pick up this document.'
+      return
+    }
     if (activeTab.value === 'request-types' && refForm.tiers.length > 0) {
       for (let i = 0; i < refForm.tiers.length; i++) {
         const t = refForm.tiers[i]!
@@ -237,6 +249,9 @@ export function useAdminReferences(kind: ReferenceKind) {
                 name: refForm.name,
                 description: refForm.description,
                 default_department_sequence: refForm.default_department_sequence,
+                pickup_department_id: refForm.pickup_department_id,
+                collection_instructions:
+                  refForm.collection_instructions.trim() || null,
                 ...(refForm.tiers.length > 0
                   ? {
                       tiers: refForm.tiers.map((t, idx) => ({

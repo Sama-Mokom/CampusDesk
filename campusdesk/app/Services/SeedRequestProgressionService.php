@@ -80,7 +80,25 @@ class SeedRequestProgressionService
     private function collect(DocumentRequest $request): void
     {
         $this->approveThrough($request, $request->requestStages()->count());
-        $this->transitionRequest($request, 'collected', $request->student_id, 'Request collected by student.');
+
+        $office = $request->pickupDepartment
+            ?? throw new RuntimeException('Seeded request has no collection office.');
+
+        $staff = User::query()->where('role', 'staff')
+            ->whereHas('staffProfile.departments', fn ($query) => $query->whereKey($office->id))
+            ->orderBy('id')->first()
+            ?? throw new RuntimeException("No seeded staff member belongs to the collection office {$office->id}.");
+
+        $request->pickupRecord()->create([
+            'receipt_id'           => $request->receipt?->id,
+            'office_department_id' => $office->id,
+            'office_name_snapshot' => $request->pickup_office_name_snapshot ?? $office->name,
+            'handed_over_by'       => $staff->id,
+            'handed_over_by_name'  => $staff->name,
+            'collected_at'         => now(),
+        ]);
+
+        $this->transitionRequest($request, 'collected', $staff->id, 'Document handed over at the collection office.');
     }
 
     private function staffFor(RequestStage $stage): User

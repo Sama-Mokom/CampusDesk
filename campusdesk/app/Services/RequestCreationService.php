@@ -7,6 +7,7 @@ use App\Models\RequestType;
 use App\Models\RequestTypeTier;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class RequestCreationService
@@ -29,6 +30,14 @@ class RequestCreationService
         }
 
         return DB::transaction(function () use ($student, $type, $description, $profile, $tierId) {
+            $pickupDepartment = $type->pickupDepartment;
+
+            if ($pickupDepartment === null) {
+                throw ValidationException::withMessages([
+                    'request_type_id' => 'This request type has no collection office configured. Please contact the records office.',
+                ]);
+            }
+
             $tier = null;
             if ($tierId) {
                 $tier = $type->tiers()->where('id', $tierId)->first();
@@ -71,6 +80,8 @@ class RequestCreationService
                 'description'              => $description,
                 'status'                   => DocumentRequest::STATUS_AWAITING_PAYMENT,
                 'is_reopened'              => false,
+                'pickup_department_id'         => $pickupDepartment->id,
+                'pickup_office_name_snapshot'  => $pickupDepartment->name,
             ]);
 
             foreach ($departmentSequence as $index => $departmentId) {

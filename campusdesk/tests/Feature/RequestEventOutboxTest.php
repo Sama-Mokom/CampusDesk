@@ -270,6 +270,7 @@ class RequestEventOutboxTest extends TestCase
             'name' => 'Transcript',
             'description' => 'Official academic transcript.',
             'default_department_sequence' => [$department->id],
+            'pickup_department_id' => $department->id,
         ]);
 
         return [$student, $requestType, $department];

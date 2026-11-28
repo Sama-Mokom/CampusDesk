@@ -42,7 +42,10 @@ class ReferenceDataController extends Controller
      */
     public function requestTypes(): JsonResponse
     {
-        $requestTypes = RequestType::with(['activeTiers'])->get()->map(function (RequestType $type) {
+        $requestTypes = RequestType::with(['activeTiers'])
+            ->whereNotNull('pickup_department_id')
+            ->get()
+            ->map(function (RequestType $type) {
             return [
                 'id' => $type->id,
                 'name' => $type->name,
