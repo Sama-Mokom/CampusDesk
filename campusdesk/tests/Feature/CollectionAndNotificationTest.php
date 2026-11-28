@@ -36,30 +36,35 @@ class CollectionAndNotificationTest extends TestCase
         ]);
     }
 
-    public function test_student_can_mark_own_ready_request_as_collected(): void
+    public function test_a_student_can_no_longer_mark_their_own_request_as_collected(): void
     {
         $student = $this->student();
         $request = $this->readyRequest($student);
 
-        $this->actingAs($student, 'sanctum')->patchJson("/api/requests/{$request->id}/collect")
-            ->assertOk()->assertJsonPath('data.status', 'collected');
+        $this->actingAs($student, 'sanctum')
+            ->patchJson("/api/requests/{$request->id}/collect")
+            ->assertNotFound();
 
-        $this->assertDatabaseHas('status_history', [
-            'request_id' => $request->id, 'old_status' => 'ready', 'new_status' => 'collected',
-            'changed_by' => $student->id, 'request_stage_id' => null,
+        $this->assertSame('ready', $request->fresh()->status);
+        $this->assertDatabaseMissing('status_history', [
+            'request_id' => $request->id,
+            'new_status' => 'collected',
         ]);
     }
 
-    public function test_collection_requires_owner_and_ready_status(): void
+    public function test_no_route_lets_a_student_close_a_request(): void
     {
-        $owner = $this->student();
-        $other = $this->student();
-        $request = $this->readyRequest($owner);
+        $student = $this->student();
+        $request = $this->readyRequest($student);
 
-        $this->actingAs($other, 'sanctum')->patchJson("/api/requests/{$request->id}/collect")->assertForbidden();
-        $request->update(['status' => 'pending']);
-        $this->actingAs($owner, 'sanctum')->patchJson("/api/requests/{$request->id}/collect")
-            ->assertUnprocessable();
+        foreach (['patchJson', 'postJson', 'putJson'] as $method) {
+            $this->actingAs($student, 'sanctum')
+                ->{$method}("/api/requests/{$request->id}/collect")
+                ->assertNotFound();
+        }
+
+        $this->assertSame('ready', $request->fresh()->status);
+        $this->assertDatabaseCount('pickup_records', 0);
     }
 
     public function test_notifications_are_scoped_to_user_and_can_be_marked_read(): void

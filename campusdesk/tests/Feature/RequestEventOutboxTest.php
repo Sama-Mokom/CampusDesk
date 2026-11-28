@@ -66,10 +66,16 @@ class RequestEventOutboxTest extends TestCase
             ->assertCreated();
 
         $requestId = (int) $creationResponse->json('data.id');
-        DocumentRequest::query()->whereKey($requestId)->update(['status' => 'ready']);
+        // A model update, not a mass update: the receipt observer only fires on
+        // Eloquent events.
+        DocumentRequest::findOrFail($requestId)->update(['status' => 'ready']);
 
-        $this->actingAs($student, 'sanctum')
-            ->patchJson("/api/requests/{$requestId}/collect")
+        // Collection is now a staff handover against the minted receipt.
+        $staff = $this->makeStaffInDepartment($department);
+        $code = \App\Models\Receipt::where('request_id', $requestId)->value('code');
+
+        $this->actingAs($staff, 'sanctum')
+            ->postJson('/api/pickup/handovers', ['receipt_code' => $code])
             ->assertOk();
 
         $event = RequestEvent::query()

@@ -46,7 +46,6 @@ Route::middleware(['auth:sanctum', 'active_account', 'student', 'throttle:60,1']
 
 Route::middleware(['auth:sanctum', 'active_account', 'student', 'throttle:30,1'])->group(function () {
     Route::post('/requests', [RequestController::class, 'store']);
-    Route::patch('/requests/{request}/collect', [RequestController::class, 'collect']);
     Route::patch('/requests/{docRequest}/tier', [PaymentController::class, 'switchTier']);
     Route::post('/requests/{docRequest}/payments', [PaymentController::class, 'initiate']);
     Route::post('/requests/{docRequest}/payments/{payment}/verify', [PaymentController::class, 'verify']);
