@@ -19,6 +19,7 @@ import TierBadge, { formatXAF } from '@/components/TierBadge.vue'
 import RequestTimeline from '@/components/RequestTimeline.vue'
 import DocumentViewer from '@/components/DocumentViewer.vue'
 import StudentPaymentPanel from '@/components/student/StudentPaymentPanel.vue'
+import StudentReceiptCard from '@/components/student/StudentReceiptCard.vue'
 
 const route = useRoute()
 const request = ref<DocumentRequest | null>(null)
@@ -466,6 +467,10 @@ watch(() => route.params.id, loadRequest, { immediate: true })
               </button>
             </div>
           </section>
+          <StudentReceiptCard
+            v-if="request.status === 'ready' || request.status === 'collected'"
+            :request="request"
+          />
           <section
             class="card"
             aria-labelledby="request-documents-title"

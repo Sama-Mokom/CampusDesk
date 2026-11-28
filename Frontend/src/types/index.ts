@@ -229,6 +229,29 @@ export interface Payment {
   created_at?: string
 }
 
+export type ReceiptFormat = 'a5' | 'a4' | 'a6'
+
+/** The office a document is handed over at, frozen on the request at submission. */
+export interface PickupOffice {
+  id: number
+  name: string
+  instructions?: string | null
+}
+
+/** A request's single pickup receipt, minted when the request becomes ready. */
+export interface ReceiptSummary {
+  code: string
+  issued_at: string
+  download_url: string
+}
+
+/** The recorded handover, present once a staff member has released the document. */
+export interface PickupSummary {
+  collected_at: string
+  office_name: string
+  received_by_note?: string | null
+}
+
 export interface Request {
   id: number
   request_type: string
@@ -255,6 +278,9 @@ export interface Request {
   latest_payment?: Payment | null
   pending_upgrade_tier?: RequestTypeTier | null
   available_tiers?: RequestTypeTier[]
+  pickup_office?: PickupOffice | null
+  receipt?: ReceiptSummary | null
+  pickup?: PickupSummary | null
 }
 
 export interface RequestDetails {
