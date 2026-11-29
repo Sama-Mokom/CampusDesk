@@ -97,6 +97,21 @@ jobs:
           --file compose.staging.yaml
           config --quiet
 
+  security-scan-helper:
+    name: Security scan helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Test the scheduled scan helper
+        run: >
+          python3 -m unittest discover
+          -s .github/scripts/security_scan/tests
+          -v
+
   validate-images:
     name: Validate images (PR)
     if: github.event_name != 'push'

@@ -6,3 +6,8 @@ ubuntu@ec2-16-170-168-51.eu-north-1.compute.amazonaws.comec2-13-53-217-222.eu-no
 UI Prompt Campus desk.txt
 .env.staging
 fapshi webhook secret.txt
+
+# Local scratch space for tests and one-off scripts
+.tmp/
+.github/scripts/security_scan/tests/.scratch/
+__pycache__/

@@ -1,0 +1,1429 @@
+#!/usr/bin/env python3
+"""Helpers for the CampusDesk scheduled security scan.
+
+The workflow (``.github/workflows/security-scan.yml``) keeps the AWS, Docker and
+Trivy glue in bash and delegates every decision worth testing to this module:
+
+``matrix``   derive the scanned base images from the Dockerfile ``FROM`` lines so
+             the scan cannot drift out of step with the images that are built;
+``resolve``  turn the deployed release manifest into scannable image references;
+``drift``    decide whether a pinned base digest has moved upstream;
+``report``   reconcile one Trivy report with the open GitHub issues.
+
+Only the standard library is used: the scheduled job runs on a stock
+``ubuntu-24.04`` runner, and the logic is exercised locally by
+``tests/test_scan.py`` without Docker, AWS or Trivy.
+
+Findings never fail the process. A non-zero exit means the inputs were
+untrustworthy (a malformed report, an unparsable manifest, a failed ``gh``
+call), which is an infrastructure problem rather than a vulnerability.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Iterable, Sequence
+
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+REPOSITORY_RE = re.compile(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*")
+
+SEVERITY_RANK = {
+    "CRITICAL": 4,
+    "HIGH": 3,
+    "MEDIUM": 2,
+    "LOW": 1,
+    "UNKNOWN": 0,
+}
+
+STATE_PREFIX = "<!-- campusdesk-scan-state:"
+STATE_SUFFIX = " -->"
+
+ISSUE_TITLE_PREFIX = "[security]"
+
+FROM_RE = re.compile(
+    r"FROM\s+(?:--platform=\S+\s+)?(?P<reference>\S+)"
+    r"(?:\s+AS\s+(?P<alias>\S+))?",
+    re.IGNORECASE,
+)
+
+STAGE_ALIAS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+CONTEXT_LABELS = (
+    ("artifact", "Artifact"),
+    ("digest", "Digest"),
+    ("release", "Release"),
+    ("base_image", "Base image"),
+    ("pinned_digest", "Pinned digest"),
+    ("upstream_digest", "Upstream digest"),
+    ("drift", "Base drift"),
+)
+
+
+class ScanError(RuntimeError):
+    """An input or a GitHub call could not be trusted."""
+
+
+# ---------------------------------------------------------------------------
+# Base image matrix
+# ---------------------------------------------------------------------------
+
+
+def sanitize_name(value: str) -> str:
+    """Return a job-name-safe identifier for an image reference."""
+
+    name = re.sub(r"[^a-z0-9.]+", "-", value.lower()).strip("-.")
+    return name or "image"
+
+
+def parse_image_reference(reference: str) -> tuple[str, str | None]:
+    """Split ``tag@digest`` into the tag reference and the optional digest."""
+
+    tag, _, digest = reference.partition("@")
+    return tag, (digest or None)
+
+
+def dockerfile_images(path: str) -> list[dict[str, str | None]]:
+    """Return the external base images declared by one Dockerfile.
+
+    Build-stage aliases (``FROM build``) are skipped: a reference without a tag
+    or a registry path is a previous stage, not something to pull.
+    """
+
+    images: list[dict[str, str | None]] = []
+
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            match = FROM_RE.match(line.strip())
+            if not match:
+                continue
+
+            reference = match.group("reference")
+            tag, digest = parse_image_reference(reference)
+
+            if tag.lower() == "scratch":
+                continue
+
+            if (
+                digest is None
+                and "/" not in tag
+                and ":" not in tag
+                and STAGE_ALIAS_RE.fullmatch(tag)
+            ):
+                # Previous build stage, not an image to pull.
+                continue
+
+            if digest is not None and not DIGEST_RE.fullmatch(digest):
+                raise ScanError(
+                    f"{path}: base image {reference!r} has a malformed digest."
+                )
+
+            images.append({"tag": tag, "pinned": digest, "source": path})
+
+    return images
+
+
+def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | None]]:
+    """Merge every Dockerfile into the base-image scan matrix.
+
+    The matrix deliberately includes build-stage images: a compromised
+    ``node`` or ``composer`` image still produces the published artifact. One
+    row per tag; the same tag pinned two different ways is an error, because it
+    means the repository no longer has one answer for what that base is.
+    """
+
+    seen: dict[str, dict[str, str | None]] = {}
+
+    for path in dockerfiles:
+        for image in dockerfile_images(path):
+            tag = str(image["tag"])
+            pinned = image["pinned"]
+            existing = seen.get(tag)
+
+            if existing is None:
+                seen[tag] = image
+                continue
+
+            if existing["pinned"] != pinned:
+                raise ScanError(
+                    f"{tag!r} is pinned differently by {existing['source']} "
+                    f"({existing['pinned'] or 'a tag'}) and {path} "
+                    f"({pinned or 'a tag'}). Use one digest."
+                )
+
+    matrix = []
+    for tag, image in seen.items():
+        matrix.append(
+            {
+                "name": sanitize_name(tag),
+                "tag": tag,
+                # An empty string rather than null: the workflow feeds this list
+                # straight into a job matrix, where null is not a valid value.
+                "pinned": image["pinned"] or "",
+                "dockerfile": image["source"],
+                "subject": f"base image {tag}",
+            }
+        )
+
+    if not matrix:
+        raise ScanError("No base images were found in the given Dockerfiles.")
+
+    return matrix
+
+
+# ---------------------------------------------------------------------------
+# Published release resolution
+# ---------------------------------------------------------------------------
+
+
+def resolve_targets(manifest: dict[str, Any], registry: str) -> list[dict[str, str]]:
+    """Turn a release manifest into the two scannable ECR references.
+
+    The manifest is what was actually published and deployed, so it is the
+    authority for both repository and digest; nothing here guesses from tags.
+    The Dockerfile is recorded alongside each role so the issue can name the
+    file a digest bump belongs in.
+    """
+
+    if not registry or "/" in registry:
+        raise ScanError(f"Registry {registry!r} is not a registry host.")
+
+    sha = str(manifest.get("sha") or "")
+    if not COMMIT_RE.fullmatch(sha):
+        raise ScanError("The release manifest does not contain a full commit SHA.")
+
+    role_dockerfiles = {
+        "backend": "campusdesk/Dockerfile",
+        "frontend": "Frontend/Dockerfile",
+    }
+
+    targets: list[dict[str, str]] = []
+
+    for role in ("backend", "frontend"):
+        entry = manifest.get(role)
+        if not isinstance(entry, dict):
+            raise ScanError(f"The release manifest has no {role} entry.")
+
+        repository = str(entry.get("repository") or "")
+        digest = str(entry.get("digest") or "")
+
+        if not REPOSITORY_RE.fullmatch(repository):
+            raise ScanError(
+                f"The release manifest's {role} repository {repository!r} is invalid."
+            )
+
+        if not DIGEST_RE.fullmatch(digest):
+            raise ScanError(
+                f"The release manifest's {role} digest is invalid; "
+                "refusing to scan an unpinned image."
+            )
+
+        targets.append(
+            {
+                "name": role,
+                "subject": f"campusdesk/{role}",
+                "image": f"{registry}/{repository}@{digest}",
+                "digest": digest,
+                "repository": repository,
+                "release": sha,
+                "dockerfile": role_dockerfiles[role],
+            }
+        )
+
+    return targets
+
+
+# ---------------------------------------------------------------------------
+# Base recovery drift
+# ---------------------------------------------------------------------------
+
+
+def classify_drift(pinned: str, current: str) -> str:
+    """Compare the digest recorded in a Dockerfile with the tag's digest."""
+
+    pinned = pinned.strip()
+    current = current.strip()
+
+    if not pinned:
+        return "unpinned"
+
+    if not DIGEST_RE.fullmatch(pinned):
+        raise ScanError(f"Pinned digest {pinned!r} is malformed.")
+
+    if not current:
+        return "unknown"
+
+    if not DIGEST_RE.fullmatch(current):
+        raise ScanError(f"Upstream digest {current!r} is malformed.")
+
+    return "current" if pinned == current else "stale"
+
+
+# ---------------------------------------------------------------------------
+# Trivy report model
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One vulnerability reported by Trivy."""
+
+    vuln_id: str
+    package: str
+    installed: str
+    fixed: tuple[str, ...]
+    severity: str
+    title: str
+    url: str
+
+
+@dataclass
+class PackageState:
+    """The findings for one package inside one scanned subject."""
+
+    package: str
+    findings: list[Finding]
+
+    @property
+    def installed(self) -> tuple[str, ...]:
+        return tuple(
+            sorted({finding.installed for finding in self.findings if finding.installed})
+        )
+
+    @property
+    def fixed(self) -> tuple[str, ...]:
+        versions: set[str] = set()
+        for finding in self.findings:
+            versions.update(finding.fixed)
+        return tuple(sorted(versions))
+
+    @property
+    def counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for finding in self.findings:
+            counts[finding.severity] = counts.get(finding.severity, 0) + 1
+        return counts
+
+    @property
+    def highest(self) -> str:
+        return max(
+            (finding.severity for finding in self.findings),
+            key=lambda severity: SEVERITY_RANK.get(severity, 0),
+            default="UNKNOWN",
+        )
+
+    def ordered(self) -> list[Finding]:
+        return sorted(
+            self.findings,
+            key=lambda finding: (
+                -SEVERITY_RANK.get(finding.severity, 0),
+                finding.vuln_id,
+            ),
+        )
+
+
+def split_fixed_versions(value: Any) -> tuple[str, ...]:
+    """Trivy lists the fixing releases in one comma-separated field."""
+
+    if not value:
+        return ()
+
+    if isinstance(value, (list, tuple)):
+        candidates = [str(item) for item in value]
+    else:
+        candidates = str(value).split(",")
+
+    return tuple(
+        sorted({candidate.strip() for candidate in candidates if candidate.strip()})
+    )
+
+
+def load_findings(path: str) -> list[Finding]:
+    """Read a Trivy JSON report.
+
+    A report that cannot be parsed, or that has no ``Results`` key, is treated
+    as untrustworthy: closing issues because a scan half-failed would hide a
+    live vulnerability, so the caller fails loudly instead.
+    """
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except FileNotFoundError as error:
+        raise ScanError(f"The Trivy report {path!r} does not exist.") from error
+    except json.JSONDecodeError as error:
+        raise ScanError(
+            f"The Trivy report {path!r} is not valid JSON: {error}"
+        ) from error
+
+    if not isinstance(payload, dict) or "Results" not in payload:
+        raise ScanError(
+            f"The Trivy report {path!r} has no Results key; it was not produced by "
+            "a completed scan."
+        )
+
+    findings: list[Finding] = []
+
+    for result in payload.get("Results") or []:
+        if not isinstance(result, dict):
+            continue
+
+        for vulnerability in result.get("Vulnerabilities") or []:
+            if not isinstance(vulnerability, dict):
+                continue
+
+            package = str(vulnerability.get("PkgName") or "").strip()
+            vuln_id = str(vulnerability.get("VulnerabilityID") or "").strip()
+
+            if not package or not vuln_id:
+                continue
+
+            findings.append(
+                Finding(
+                    vuln_id=vuln_id,
+                    package=package,
+                    installed=str(vulnerability.get("InstalledVersion") or "").strip(),
+                    fixed=split_fixed_versions(vulnerability.get("FixedVersion")),
+                    severity=str(vulnerability.get("Severity") or "UNKNOWN")
+                    .strip()
+                    .upper(),
+                    title=str(vulnerability.get("Title") or "").strip(),
+                    url=str(vulnerability.get("PrimaryURL") or "").strip(),
+                )
+            )
+
+    return findings
+
+
+def group_by_package(findings: Iterable[Finding]) -> dict[str, PackageState]:
+    grouped: dict[str, PackageState] = {}
+
+    for finding in findings:
+        state = grouped.get(finding.package)
+        if state is None:
+            state = PackageState(package=finding.package, findings=[])
+            grouped[finding.package] = state
+        state.findings.append(finding)
+
+    return grouped
+
+
+def fingerprint(state: PackageState) -> str:
+    """A stable hash of what this issue would say.
+
+    It covers the advisory id, the installed and fixed versions and the
+    severity, which is exactly the set the alerting rules say should trigger an
+    update. Presentation is excluded, so re-rendering a body does not create a
+    comment.
+    """
+
+    lines = [
+        "|".join(
+            (
+                finding.vuln_id,
+                finding.package,
+                finding.installed,
+                ",".join(finding.fixed),
+                finding.severity,
+            )
+        )
+        for finding in state.findings
+    ]
+
+    return hashlib.sha256("\n".join(sorted(lines)).encode("utf-8")).hexdigest()[:32]
+
+
+def package_state_payload(state: PackageState) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "package": state.package,
+        "fingerprint": fingerprint(state),
+        "findings": [
+            [
+                finding.vuln_id,
+                finding.severity,
+                finding.installed,
+                ",".join(finding.fixed),
+            ]
+            for finding in state.ordered()
+        ],
+    }
+
+
+def encode_state(state: dict[str, Any]) -> str:
+    raw = json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"{STATE_PREFIX}{encoded}{STATE_SUFFIX}"
+
+
+def decode_state(body: str) -> dict[str, Any] | None:
+    """Read the hidden state marker from an issue body.
+
+    A hand-edited or truncated body simply means "no previous state": the next
+    scan rewrites the body instead of guessing at a diff.
+    """
+
+    start = body.find(STATE_PREFIX)
+    if start < 0:
+        return None
+
+    start += len(STATE_PREFIX)
+    end = body.find(STATE_SUFFIX, start)
+    if end < 0:
+        return None
+
+    encoded = body[start:end].strip()
+    padding = "=" * (-len(encoded) % 4)
+
+    try:
+        decoded = base64.urlsafe_b64decode(encoded + padding).decode("utf-8")
+        payload = json.loads(decoded)
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    return payload if isinstance(payload, dict) else None
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+
+def issue_title(package: str, subject: str) -> str:
+    return f"{ISSUE_TITLE_PREFIX} {package} in {subject}"
+
+
+def belongs_to_subject(title: str, subject: str) -> bool:
+    return title.startswith(f"{ISSUE_TITLE_PREFIX} ") and title.endswith(
+        f" in {subject}"
+    )
+
+
+def format_versions(versions: Sequence[str], empty: str = "—") -> str:
+    if not versions:
+        return empty
+    return ", ".join(f"`{version}`" for version in versions)
+
+
+def summarise(text: str, limit: int = 90) -> str:
+    """One table cell's worth of advisory title."""
+
+    collapsed = " ".join(str(text or "").split())
+    if not collapsed:
+        return "—"
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 3].rstrip() + "..."
+
+
+def context_lines(context: dict[str, Any]) -> list[str]:
+    lines = []
+
+    for key, label in CONTEXT_LABELS:
+        value = str(context.get(key) or "").strip()
+        if value:
+            lines.append(f"- {label}: `{value}`")
+
+    return lines
+
+
+def lockfile_remediation(state: PackageState, context: dict[str, Any]) -> str:
+    lockfile = str(context.get("lockfile") or "the lockfile")
+    ecosystem = str(context.get("ecosystem") or "").lower()
+    version = state.fixed[0] if state.fixed else None
+    target = f"`{state.package}@{version}`" if version else f"`{state.package}`"
+
+    if ecosystem == "npm":
+        command = (
+            f"npm install {state.package}@{version}"
+            if version
+            else f"npm install {state.package}@latest"
+        )
+        return "\n".join(
+            (
+                f"Bump {target} in `{lockfile}` and commit the regenerated lockfile:",
+                "",
+                "```bash",
+                "cd Frontend",
+                command,
+                "npm audit --audit-level=high",
+                "```",
+                "",
+                "Dependabot does not track the npm ecosystem for this repository yet, "
+                "so the bump is manual. The frontend image ships only `dist/`, which "
+                "is why this package never appears in an image scan.",
+            )
+        )
+
+    command = f"composer update {state.package} --with-all-dependencies"
+    return "\n".join(
+        (
+            f"Bump {target} in `{lockfile}` and commit the regenerated lockfile:",
+            "",
+            "```bash",
+            "cd campusdesk",
+            command,
+            "composer audit --locked",
+            "```",
+            "",
+            "Dependabot tracks the Composer ecosystem for this repository and opens "
+            "the same bump weekly; taking its pull request is the lower-risk path.",
+        )
+    )
+
+
+def base_remediation(state: PackageState, context: dict[str, Any]) -> str:
+    base_image = str(context.get("base_image") or "the base image")
+    dockerfile = str(context.get("dockerfile") or "the Dockerfile")
+    drift = str(context.get("drift") or "unknown")
+    upstream = str(context.get("upstream_digest") or "").strip()
+    fixed = state.fixed[0] if state.fixed else None
+
+    lines = [f"Base image `{base_image}` in `{dockerfile}`.", ""]
+
+    if drift == "stale" and upstream:
+        lines.extend(
+            (
+                f"**Preferred:** a newer `{base_image}` exists. Bump the pin to the "
+                "digest this scan resolved:",
+                "",
+                "```dockerfile",
+                f"FROM {base_image}@{upstream}",
+                "```",
+                "",
+                "Dependabot opens the same digest bump weekly for this directory. "
+                "Rebuilding against the new base keeps the build deterministic and "
+                "`verify-reproducibility` still holds.",
+            )
+        )
+        return "\n".join(lines)
+
+    install_command = (
+        f'RUN apk add --no-cache "{state.package}={fixed}"'
+        if fixed
+        else f'RUN apk add --no-cache "{state.package}"'
+    )
+    apt_hint = (
+        f'`apt-get install -y --no-install-recommends "{state.package}={fixed}"`'
+        if fixed
+        else f'`apt-get install -y --no-install-recommends "{state.package}"`'
+    )
+
+    lines.extend(
+        (
+            "**Preferred:** bump the base digest in "
+            f"`{dockerfile}` once upstream republishes. "
+            + (
+                "This scan resolved the tag to the same digest that is already "
+                "pinned, so there is no newer base to move to yet."
+                if drift == "current"
+                else "This scan could not confirm that the pin still matches the "
+                "upstream tag, so check the tag before assuming a bump is available."
+            ),
+            "",
+            "**Until then:** pin the fixed package in the layer that installs it:",
+            "",
+            "```dockerfile",
+            install_command,
+            "```",
+            "",
+            f"For a Debian base use {apt_hint} instead. The pin fails loudly when the "
+            "repository prunes that revision instead of drifting silently.",
+            "",
+            "Do **not** run `apk upgrade --no-cache`: it makes the image depend on "
+            "when it was built, which is what the digest pins exist to prevent, and "
+            "`verify-reproducibility` would not catch the drift.",
+        )
+    )
+
+    return "\n".join(lines)
+
+
+def image_remediation(state: PackageState, context: dict[str, Any]) -> str:
+    digest = str(context.get("digest") or "the deployed digest")
+    release = str(context.get("release") or "")
+    dockerfile = str(context.get("dockerfile") or "")
+
+    lines = [
+        "This is the artifact that actually runs on staging, resolved from the "
+        f"deployment record: `{digest}`" + (f" (release `{release}`)." if release else "."),
+        "",
+    ]
+
+    if dockerfile:
+        lines.extend(
+            (
+                f"1. Bump the base digest in `{dockerfile}` and merge it to "
+                "`development`; Dependabot opens the same bump weekly.",
+                "2. The release rebuild republishes both images under a new commit "
+                "SHA and the release gate scans them again.",
+                "3. Deploy, then confirm the next scheduled run reads the new digest "
+                "from `/campusdesk/staging/last-deployed-sha`.",
+            )
+        )
+    else:
+        lines.extend(
+            (
+                "1. Bump the base digest used to build this image.",
+                "2. Publish a new release; the release gate scans it again.",
+                "3. Deploy, then confirm the next scheduled run reads the new digest.",
+            )
+        )
+
+    if state.fixed:
+        lines.extend(
+            (
+                "",
+                "If the registry has not republished the base yet, pin the fixed "
+                f"package in the Dockerfile (`{state.package}={state.fixed[0]}`) so "
+                "the build fails loudly when that revision disappears.",
+            )
+        )
+
+    return "\n".join(lines)
+
+
+def render_body(
+    subject: str,
+    state: PackageState,
+    context: dict[str, Any],
+    generated_at: datetime,
+    kind: str,
+) -> str:
+    """Render the issue body for one package."""
+
+    if kind == "base":
+        remediation = base_remediation(state, context)
+    elif kind == "image":
+        remediation = image_remediation(state, context)
+    else:
+        remediation = lockfile_remediation(state, context)
+
+    severity_summary = ", ".join(
+        f"{severity} {count}"
+        for severity, count in sorted(
+            state.counts.items(), key=lambda item: -SEVERITY_RANK.get(item[0], 0)
+        )
+    )
+
+    rows = []
+    for finding in state.ordered():
+        if finding.url.startswith("https://"):
+            advisory = f"[{finding.vuln_id}]({finding.url})"
+        else:
+            advisory = finding.vuln_id
+
+        rows.append(
+            "| {advisory} | {severity} | {installed} | {fixed} | {summary} |".format(
+                advisory=advisory,
+                severity=finding.severity,
+                installed=f"`{finding.installed}`" if finding.installed else "—",
+                fixed=format_versions(finding.fixed),
+                summary=summarise(finding.title),
+            )
+        )
+
+    exposure = str(context.get("exposure") or "").strip()
+    run_url = str(context.get("run_url") or "").strip()
+    metadata = context_lines(context)
+    generated = generated_at.strftime("%Y-%m-%d %H:%M UTC")
+
+    parts: list[str] = [
+        encode_state(package_state_payload(state)),
+        "",
+        f"## {state.highest} vulnerabilities in `{state.package}`",
+        "",
+    ]
+
+    if metadata:
+        parts.extend(metadata)
+        parts.append("")
+
+    parts.extend(
+        (
+            f"- Installed: {format_versions(state.installed)}",
+            f"- Fixed in: {format_versions(state.fixed, 'no fixed version published yet')}",
+            f"- Severity: {severity_summary}",
+            f"- Scanned: {generated}",
+            "",
+            "| Advisory | Severity | Installed | Fixed | Summary |",
+            "| --- | --- | --- | --- | --- |",
+            *rows,
+            "",
+            "### Remediation",
+            "",
+            remediation,
+        )
+    )
+
+    if exposure:
+        parts.extend(("", "### Exposure", "", exposure))
+
+    parts.extend(
+        (
+            "",
+            "---",
+            "",
+            "Filed by the scheduled security scan "
+            "(`.github/workflows/security-scan.yml`). Comment on it if the finding "
+            "is accepted as a risk; it closes automatically when the next scan for "
+            "this subject no longer reports this package.",
+        )
+    )
+
+    if run_url.startswith("https://"):
+        parts.extend(("", f"Last run: {run_url}"))
+
+    parts.append("")
+    return "\n".join(parts)
+
+
+def render_change_comment(
+    state: PackageState,
+    previous: dict[str, Any] | None,
+    generated_at: datetime,
+) -> str:
+    """Describe what changed since the body was last written."""
+
+    current = package_state_payload(state)
+    new_rows = {str(row[0]): row for row in current["findings"]}
+    old_rows: dict[str, list[Any]] = {}
+
+    if previous:
+        for row in previous.get("findings") or []:
+            if isinstance(row, list) and row:
+                old_rows[str(row[0])] = row
+
+    def previous_column(index: int) -> list[str]:
+        return sorted(
+            {
+                str(row[index])
+                for row in old_rows.values()
+                if len(row) > index and str(row[index])
+            }
+        )
+
+    previous_installed = previous_column(2)
+    previous_fixed = sorted(
+        {
+            version.strip()
+            for row in old_rows.values()
+            if len(row) > 3
+            for version in str(row[3]).split(",")
+            if version.strip()
+        }
+    )
+    installed_now = list(state.installed)
+    fixed_now = list(state.fixed)
+
+    previous_highest = "UNKNOWN"
+    if previous:
+        previous_highest = max(
+            (str(row[1]) for row in old_rows.values() if len(row) > 1),
+            key=lambda severity: SEVERITY_RANK.get(severity, 0),
+            default="UNKNOWN",
+        )
+
+    added = sorted(set(new_rows) - set(old_rows))
+    resolved = sorted(set(old_rows) - set(new_rows))
+
+    changes = [
+        f"- Advisories reported: {len(new_rows)}",
+        f"- New: {', '.join(added) if added else 'none'}",
+        f"- No longer reported: {', '.join(resolved) if resolved else 'none'}",
+    ]
+
+    if previous_installed != installed_now:
+        changes.append(
+            "- Installed version: {} → {}".format(
+                format_versions(previous_installed), format_versions(installed_now)
+            )
+        )
+
+    if previous_fixed != fixed_now:
+        changes.append(
+            "- Fixed versions: {} → {}".format(
+                format_versions(previous_fixed), format_versions(fixed_now)
+            )
+        )
+
+    if previous and previous_highest != state.highest:
+        changes.append(f"- Highest severity: {previous_highest} → {state.highest}")
+
+    if len(changes) == 3 and added == [] and resolved == []:
+        changes.append("- Presentation only; the finding set is unchanged.")
+
+    lines = [
+        f"### Scan update — {generated_at.strftime('%Y-%m-%d %H:%M UTC')}",
+        "",
+        *changes,
+        "",
+        "The issue body has been refreshed with the current report.",
+    ]
+    return "\n".join(lines)
+
+
+def render_clean_comment(subject: str, generated_at: datetime) -> str:
+    return "\n".join(
+        (
+            "No CRITICAL or HIGH findings were reported for this package in the "
+            f"latest scan of `{subject}` "
+            f"({generated_at.strftime('%Y-%m-%d %H:%M UTC')}).",
+            "",
+            "Closing automatically; a later scan files a new issue if the package "
+            "comes back.",
+        )
+    )
+
+
+def render_summary(
+    subject: str,
+    packages: dict[str, PackageState],
+    entries: Sequence["IssueOutcome"],
+    context: dict[str, Any],
+    generated_at: datetime,
+    report_issues: bool,
+) -> str:
+    lines = [f"### Security scan — `{subject}`", ""]
+
+    metadata = context_lines(context)
+    if metadata:
+        lines.extend(metadata)
+        lines.append("")
+
+    if packages:
+        lines.extend(
+            (
+                "| Package | Highest | Installed | Advisories | Action |",
+                "| --- | --- | --- | --- | --- |",
+            )
+        )
+        by_package = {entry.package: entry for entry in entries}
+        for state in sorted(
+            packages.values(),
+            key=lambda item: (-SEVERITY_RANK.get(item.highest, 0), item.package),
+        ):
+            entry = by_package.get(state.package)
+            lines.append(
+                "| `{package}` | {highest} | {installed} | {count} | {action} |".format(
+                    package=state.package,
+                    highest=state.highest,
+                    installed=format_versions(state.installed),
+                    count=len(state.findings),
+                    action=entry.action if entry else "none",
+                )
+            )
+    else:
+        lines.append("No CRITICAL or HIGH findings.")
+
+    closures = [entry for entry in entries if entry.action in {"closed", "would close"}]
+    if closures:
+        lines.append("")
+        lines.append(
+            "Closed as no longer reported: "
+            + ", ".join(f"`{entry.package}`" for entry in closures)
+            + "."
+        )
+
+    if not report_issues:
+        lines.extend(
+            (
+                "",
+                "_Issue reporting was disabled for this run (`report_issues=false`); "
+                "the table above is the report._",
+            )
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# GitHub issue reconciliation
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class IssueOutcome:
+    """What happened to one package's issue in this run."""
+
+    package: str
+    action: str
+    number: int | None = None
+    title: str = ""
+
+
+class GhClient:
+    """Thin, testable wrapper around the ``gh`` CLI."""
+
+    def __init__(
+        self,
+        repo: str,
+        gh_cmd: str = "gh",
+        dry_run: bool = False,
+        verbose: bool = False,
+    ) -> None:
+        self.repo = repo
+        self.command = shlex.split(gh_cmd) or ["gh"]
+        self.dry_run = dry_run
+        self.verbose = verbose
+
+    # -- internals ---------------------------------------------------------
+
+    def _run(self, arguments: Sequence[str], body: str | None = None) -> str:
+        command = [*self.command, *arguments]
+
+        if self.dry_run:
+            print(f"::notice::dry run: {' '.join(command)}")
+            return ""
+
+        if self.verbose:
+            print(f"+ {' '.join(command)}", file=sys.stderr)
+
+        body_file = None
+        try:
+            if body is not None:
+                with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf-8", suffix=".md", delete=False
+                ) as handle:
+                    handle.write(body)
+                    body_file = handle.name
+                command = [*command, "--body-file", body_file]
+
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            if body_file and os.path.exists(body_file):
+                os.unlink(body_file)
+
+        if completed.returncode != 0:
+            raise ScanError(
+                "gh {} failed (exit {}): {}".format(
+                    arguments[0] if arguments else "command",
+                    completed.returncode,
+                    (completed.stderr or completed.stdout).strip()[:2000],
+                )
+            )
+
+        return completed.stdout.strip()
+
+    # -- operations --------------------------------------------------------
+
+    def ensure_label(
+        self, label: str, description: str, color: str = "FBCA04"
+    ) -> None:
+        """Create the label if it is missing; never fail the scan over it."""
+
+        if self.dry_run:
+            return
+
+        completed = subprocess.run(
+            [
+                *self.command,
+                "label",
+                "create",
+                label,
+                "--repo",
+                self.repo,
+                "--description",
+                description,
+                "--color",
+                color,
+                "--force",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        if completed.returncode != 0 and self.verbose:
+            print(
+                "note: could not create label {}: {}".format(
+                    label, (completed.stderr or "").strip()
+                ),
+                file=sys.stderr,
+            )
+
+    def open_issues(self, label: str) -> list[dict[str, Any]]:
+        output = self._run(
+            [
+                "issue",
+                "list",
+                "--repo",
+                self.repo,
+                "--label",
+                label,
+                "--state",
+                "open",
+                "--limit",
+                "300",
+                "--json",
+                "number,title,body,url",
+            ]
+        )
+
+        if not output:
+            return []
+
+        try:
+            issues = json.loads(output)
+        except json.JSONDecodeError as error:
+            raise ScanError(f"gh issue list returned invalid JSON: {error}") from error
+
+        if not isinstance(issues, list):
+            raise ScanError("gh issue list returned an unexpected payload.")
+
+        return [issue for issue in issues if isinstance(issue, dict)]
+
+    def create(self, title: str, body: str, label: str) -> int | None:
+        output = self._run(
+            [
+                "issue",
+                "create",
+                "--repo",
+                self.repo,
+                "--title",
+                title,
+                "--label",
+                label,
+            ],
+            body=body,
+        )
+
+        match = re.search(r"/issues/(\d+)\s*$", output)
+        return int(match.group(1)) if match else None
+
+    def comment(self, number: int, body: str) -> None:
+        self._run(["issue", "comment", str(number), "--repo", self.repo], body=body)
+
+    def edit(self, number: int, body: str) -> None:
+        self._run(["issue", "edit", str(number), "--repo", self.repo], body=body)
+
+    def close(self, number: int, body: str) -> None:
+        # ``gh issue close`` takes the explanation as --comment, not a body file.
+        self._run(
+            [
+                "issue",
+                "close",
+                str(number),
+                "--repo",
+                self.repo,
+                "--comment",
+                body,
+            ]
+        )
+
+
+def reconcile(
+    client: GhClient,
+    subject: str,
+    kind: str,
+    packages: dict[str, PackageState],
+    context: dict[str, Any],
+    generated_at: datetime,
+    report_issues: bool,
+) -> list[IssueOutcome]:
+    """Create, update or close one issue per (package, subject).
+
+    These are the rules written down in ``Docs/SECURITY.md``: one issue per
+    package with a stable title, a comment only when the finding set changes,
+    and an automatic close when a scan comes back clean.
+    """
+
+    label = str(context.get("label") or "security-scan")
+    open_issues = client.open_issues(label)
+    by_title = {
+        str(issue.get("title") or ""): issue
+        for issue in open_issues
+        if str(issue.get("title") or "").startswith(f"{ISSUE_TITLE_PREFIX} ")
+    }
+
+    outcomes: list[IssueOutcome] = []
+    current_titles: set[str] = set()
+
+    ordered = sorted(
+        packages.values(),
+        key=lambda item: (-SEVERITY_RANK.get(item.highest, 0), item.package),
+    )
+
+    for state in ordered:
+        title = issue_title(state.package, subject)
+        current_titles.add(title)
+        body = render_body(subject, state, context, generated_at, kind)
+        issue = by_title.get(title)
+
+        if issue is None:
+            if report_issues:
+                number = client.create(title, body, label)
+                outcomes.append(
+                    IssueOutcome(
+                        package=state.package,
+                        action="created",
+                        number=number,
+                        title=title,
+                    )
+                )
+                print(f"created: {title} (#{number})")
+            else:
+                outcomes.append(
+                    IssueOutcome(
+                        package=state.package, action="would create", title=title
+                    )
+                )
+                print(f"would create: {title}")
+            continue
+
+        number = int(issue.get("number"))
+        previous = decode_state(str(issue.get("body") or ""))
+
+        if previous and previous.get("fingerprint") == fingerprint(state):
+            outcomes.append(
+                IssueOutcome(
+                    package=state.package,
+                    action="unchanged",
+                    number=number,
+                    title=title,
+                )
+            )
+            print(f"unchanged: {title} (#{number})")
+            continue
+
+        if report_issues:
+            client.comment(number, render_change_comment(state, previous, generated_at))
+            client.edit(number, body)
+
+        outcomes.append(
+            IssueOutcome(
+                package=state.package,
+                action="updated" if report_issues else "would update",
+                number=number,
+                title=title,
+            )
+        )
+        print(f"{'updated' if report_issues else 'would update'}: {title} (#{number})")
+
+    for title, issue in sorted(by_title.items()):
+        if title in current_titles or not belongs_to_subject(title, subject):
+            continue
+
+        package = title[len(f"{ISSUE_TITLE_PREFIX} ") : -len(f" in {subject}")]
+        number = int(issue.get("number"))
+
+        if report_issues:
+            client.close(number, render_clean_comment(subject, generated_at))
+
+        outcomes.append(
+            IssueOutcome(
+                package=package,
+                action="closed" if report_issues else "would close",
+                number=number,
+                title=title,
+            )
+        )
+        print(f"{'closed' if report_issues else 'would close'}: {title} (#{number})")
+
+    return outcomes
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+
+def write_github_output(path: str | None, values: dict[str, str]) -> None:
+    if not path:
+        return
+
+    with open(path, "a", encoding="utf-8") as handle:
+        for key, value in values.items():
+            handle.write(f"{key}={value}\n")
+
+
+def command_matrix(arguments: argparse.Namespace) -> int:
+    matrix = build_matrix(arguments.dockerfile)
+    payload = json.dumps(matrix, separators=(",", ":"))
+
+    if arguments.output:
+        with open(arguments.output, "w", encoding="utf-8") as handle:
+            handle.write(payload + "\n")
+
+    print(payload)
+    return 0
+
+
+def command_resolve(arguments: argparse.Namespace) -> int:
+    with open(arguments.manifest, encoding="utf-8") as handle:
+        manifest = json.load(handle)
+
+    if not isinstance(manifest, dict):
+        raise ScanError("The release manifest is not a JSON object.")
+
+    targets = resolve_targets(manifest, arguments.registry)
+    print(json.dumps(targets, separators=(",", ":")))
+    return 0
+
+
+def command_drift(arguments: argparse.Namespace) -> int:
+    state = classify_drift(arguments.pinned, arguments.current)
+
+    pinned = arguments.pinned.strip()
+    current = arguments.current.strip()
+
+    messages = {
+        "current": f"{arguments.tag}: the pinned digest is still the upstream digest.",
+        "stale": (
+            f"{arguments.tag}: the pin has moved upstream "
+            f"({pinned or 'unpinned'} -> {current})."
+        ),
+        "unknown": (
+            f"{arguments.tag}: the upstream digest could not be resolved; "
+            "drift is unknown."
+        ),
+        "unpinned": f"{arguments.tag}: the Dockerfile does not pin a digest.",
+    }
+    print(messages[state])
+
+    write_github_output(
+        arguments.github_output,
+        {
+            "drift": state,
+            "pinned_digest": pinned,
+            "upstream_digest": current,
+        },
+    )
+    return 0
+
+
+def command_report(arguments: argparse.Namespace) -> int:
+    with open(arguments.context, encoding="utf-8") as handle:
+        context = json.load(handle)
+
+    if not isinstance(context, dict):
+        raise ScanError("The scan context is not a JSON object.")
+
+    context.setdefault("label", arguments.label)
+
+    generated_at = datetime.now(timezone.utc)
+    packages = group_by_package(load_findings(arguments.input))
+
+    client = GhClient(
+        repo=arguments.repo,
+        gh_cmd=arguments.gh_cmd,
+        dry_run=arguments.dry_run,
+        verbose=arguments.verbose,
+    )
+
+    if arguments.report_issues:
+        client.ensure_label(
+            arguments.label,
+            "Automated container and dependency vulnerability scan findings",
+        )
+
+    outcomes = reconcile(
+        client=client,
+        subject=arguments.subject,
+        kind=arguments.kind,
+        packages=packages,
+        context=context,
+        generated_at=generated_at,
+        report_issues=arguments.report_issues,
+    )
+
+    summary = render_summary(
+        subject=arguments.subject,
+        packages=packages,
+        entries=outcomes,
+        context=context,
+        generated_at=generated_at,
+        report_issues=arguments.report_issues,
+    )
+
+    if arguments.summary:
+        with open(arguments.summary, "a", encoding="utf-8") as handle:
+            handle.write(summary)
+    else:
+        print(summary)
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="scan.py",
+        description="Helpers for the CampusDesk scheduled security scan.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    matrix = subparsers.add_parser("matrix", help="derive the base-image scan matrix")
+    matrix.add_argument("--dockerfile", action="append", required=True)
+    matrix.add_argument("--output", help="also write the JSON matrix to this file")
+    matrix.set_defaults(handler=command_matrix)
+
+    resolve = subparsers.add_parser(
+        "resolve", help="resolve a release manifest into images"
+    )
+    resolve.add_argument("--manifest", required=True)
+    resolve.add_argument("--registry", required=True)
+    resolve.set_defaults(handler=command_resolve)
+
+    drift = subparsers.add_parser(
+        "drift", help="compare a pinned digest with upstream"
+    )
+    drift.add_argument("--tag", required=True)
+    drift.add_argument("--pinned", default="")
+    drift.add_argument("--current", default="")
+    drift.add_argument("--github-output")
+    drift.set_defaults(handler=command_drift)
+
+    report = subparsers.add_parser(
+        "report", help="reconcile a Trivy report with issues"
+    )
+    report.add_argument("--subject", required=True)
+    report.add_argument("--kind", choices=("image", "base", "lockfile"), required=True)
+    report.add_argument("--input", required=True)
+    report.add_argument("--context", required=True)
+    report.add_argument("--repo", required=True)
+    report.add_argument("--label", default="security-scan")
+    report.add_argument("--summary")
+    report.add_argument("--gh-cmd", default=os.environ.get("GH_BIN", "gh"))
+    report.add_argument("--dry-run", action="store_true")
+    report.add_argument("--verbose", action="store_true")
+    report.add_argument("--report-issues", dest="report_issues", action="store_true")
+    report.add_argument("--no-report-issues", dest="report_issues", action="store_false")
+    report.set_defaults(report_issues=True, handler=command_report)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    arguments = parser.parse_args(argv)
+
+    try:
+        return int(arguments.handler(arguments))
+    except ScanError as error:
+        print(f"security scan: {error}", file=sys.stderr)
+        return 2
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"security scan: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

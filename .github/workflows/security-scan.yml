@@ -1,0 +1,569 @@
+name: Security scan
+
+# Container and dependency vulnerability scanning for CampusDesk.
+#
+# The release gate in ci.yml scans the images a pull request or a development
+# push builds, which means it only ever reports what changed when someone
+# happens to open a pull request. Because the base images are pinned by digest,
+# an OS package inside them cannot change on its own: a CVE fixed upstream can
+# sit frozen in the pin indefinitely. This workflow answers the other question —
+# what changed upstream since the last build — and files what it finds.
+#
+# Three surfaces, documented in Docs/SECURITY.md:
+#   1. published images, by the digest the deployment record says is running;
+#   2. upstream base tags, by the tag the Dockerfile pins, plus digest drift;
+#   3. lockfiles, for the npm and Composer ecosystems.
+#
+# Findings never fail the run. The alert channel is a GitHub issue, not a red
+# build nobody watches.
+
+on:
+  schedule:
+    # Daily, off-peak, deliberately not on the hour. GitHub cron is UTC.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      report_issues:
+        description: Create, update and close GitHub issues for findings
+        required: false
+        type: boolean
+        default: true
+      include_unfixed:
+        description: Also report findings with no fixed version yet (the monthly unfiltered report)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+env:
+  SCAN_SCRIPT: .github/scripts/security_scan/scan.py
+  ISSUE_LABEL: security-scan
+
+jobs:
+  plan:
+    name: Plan the scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    permissions:
+      contents: read
+
+    outputs:
+      base_images: ${{ steps.base_images.outputs.matrix }}
+      report_issues: ${{ steps.options.outputs.report_issues }}
+      ignore_unfixed: ${{ steps.options.outputs.ignore_unfixed }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Resolve scan options
+        id: options
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REPORT_ISSUES: ${{ inputs.report_issues }}
+          INPUT_INCLUDE_UNFIXED: ${{ inputs.include_unfixed }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            report_issues=true
+            include_unfixed=false
+          else
+            report_issues="${INPUT_REPORT_ISSUES:-true}"
+            include_unfixed="${INPUT_INCLUDE_UNFIXED:-false}"
+          fi
+
+          for value in "$report_issues" "$include_unfixed"; do
+            if [[ "$value" != "true" && "$value" != "false" ]]; then
+              echo "Unexpected scan option value: ${value}"
+              exit 1
+            fi
+          done
+
+          if [[ "$include_unfixed" == "true" ]]; then
+            ignore_unfixed=false
+          else
+            ignore_unfixed=true
+          fi
+
+          {
+            echo "report_issues=$report_issues"
+            echo "ignore_unfixed=$ignore_unfixed"
+          } >> "$GITHUB_OUTPUT"
+
+          printf '## CampusDesk security scan\n\n- Trigger: `%s`\n- Issue reporting: `%s`\n- Include findings without a fix: `%s`\n- Severities: `CRITICAL,HIGH`\n' \
+            "$EVENT_NAME" "$report_issues" "$include_unfixed" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Derive the base image matrix
+        id: base_images
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          matrix="$(
+            python3 "$SCAN_SCRIPT" matrix \
+              --dockerfile campusdesk/Dockerfile \
+              --dockerfile Frontend/Dockerfile
+          )"
+
+          if [[ -z "$matrix" || "$matrix" == "[]" ]]; then
+            echo "No base images were found in the Dockerfiles."
+            exit 1
+          fi
+
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Base images: $matrix"
+
+  base-images:
+    name: Base image ${{ matrix.tag }}
+    needs:
+      - plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      issues: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.base_images) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Resolve the upstream digest
+        id: upstream
+        shell: bash
+        env:
+          TAG: ${{ matrix.tag }}
+          PINNED: ${{ matrix.pinned }}
+        run: |
+          set -euo pipefail
+
+          # One manifest request per tag. A failure here does not stop the
+          # scan: the tag is still scanned, and drift is reported as unknown.
+          current="$(
+            docker buildx imagetools inspect "$TAG" \
+              --format '{{.Manifest.Digest}}' 2>/dev/null || true
+          )"
+
+          if [[ -z "$current" ]]; then
+            echo "Could not resolve the current digest of ${TAG}; drift is unknown."
+          fi
+
+          python3 "$SCAN_SCRIPT" drift \
+            --tag "$TAG" \
+            --pinned "$PINNED" \
+            --current "$current" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Scan the upstream tag
+        id: scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.tag }}
+          scan-type: image
+          format: json
+          output: scan-${{ matrix.name }}.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: ${{ needs.plan.outputs.ignore_unfixed }}
+          vuln-type: os,library
+          scanners: vuln
+          exit-code: '0'
+
+      - name: Reconcile findings with issues
+        if: ${{ steps.scan.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ matrix.subject }}
+          TAG: ${{ matrix.tag }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          PINNED: ${{ matrix.pinned }}
+          UPSTREAM: ${{ steps.upstream.outputs.upstream_digest }}
+          DRIFT: ${{ steps.upstream.outputs.drift }}
+          REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+          SCAN_FILE: scan-${{ matrix.name }}.json
+        run: |
+          set -euo pipefail
+
+          case "$TAG" in
+            node:*|composer:*)
+              exposure="Build-stage only: this image never reaches the published artifact, so a finding here is not reachable at runtime. A compromise of the build image can still alter the artifact, so it is not ignored."
+              ;;
+            nginx:*)
+              exposure="Serves static assets and proxies /api; it does not parse untrusted XML or run application code. Reachability is limited, but the package still ships."
+              ;;
+            php:*)
+              exposure="Runs the public API. A CRITICAL or HIGH finding in a PHP, OpenSSL or libc package here is reachable and should be treated as urgent."
+              ;;
+            *)
+              exposure="Read the package's role in this image before ranking it against another subject's advisory."
+              ;;
+          esac
+
+          context="$(mktemp)"
+          jq -n \
+            --arg base_image "$TAG" \
+            --arg dockerfile "$DOCKERFILE" \
+            --arg pinned_digest "$PINNED" \
+            --arg upstream_digest "$UPSTREAM" \
+            --arg drift "$DRIFT" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --arg exposure "$exposure" \
+            '{
+              base_image: $base_image,
+              dockerfile: $dockerfile,
+              pinned_digest: $pinned_digest,
+              upstream_digest: $upstream_digest,
+              drift: $drift,
+              run_url: $run_url,
+              exposure: $exposure
+            }' > "$context"
+
+          flags=(--report-issues)
+          if [[ "$REPORT_ISSUES" != "true" ]]; then
+            flags=(--no-report-issues)
+          fi
+
+          python3 "$SCAN_SCRIPT" report \
+            --subject "$SUBJECT" \
+            --kind base \
+            --input "$SCAN_FILE" \
+            --context "$context" \
+            --repo "$GITHUB_REPOSITORY" \
+            --label "$ISSUE_LABEL" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            "${flags[@]}"
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-scan-base-${{ matrix.name }}
+          path: scan-${{ matrix.name }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  resolve-release:
+    name: Resolve the deployed release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      id-token: write
+
+    outputs:
+      targets: ${{ steps.resolve.outputs.targets }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-session-name: CampusDeskSecurityScan
+
+      - name: Resolve the deployed digests
+        id: resolve
+        shell: bash
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+
+          set +e
+          deployed="$(aws ssm get-parameter \
+            --name /campusdesk/staging/last-deployed-sha \
+            --query Parameter.Value \
+            --output text 2>&1)"
+          status=$?
+          set -e
+
+          if (( status != 0 )); then
+            if grep -q 'ParameterNotFound' <<< "$deployed"; then
+              echo "No /campusdesk/staging/last-deployed-sha record exists."
+              echo "Refusing to guess which image is running: images are tagged by commit SHA,"
+              echo "so 'newest in ECR' is only approximately what is deployed."
+            else
+              echo "$deployed"
+            fi
+            exit 1
+          fi
+
+          if [[ ! "$deployed" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The deployment record is not a full commit SHA."
+            exit 1
+          fi
+
+          set +e
+          manifest="$(aws ssm get-parameter \
+            --name "/campusdesk/releases/${deployed}" \
+            --query Parameter.Value \
+            --output text 2>&1)"
+          status=$?
+          set -e
+
+          if (( status != 0 )); then
+            if grep -q 'ParameterNotFound' <<< "$manifest"; then
+              echo "No release manifest exists for the deployed release ${deployed}."
+            else
+              echo "$manifest"
+            fi
+            exit 1
+          fi
+
+          printf '%s' "$manifest" > release-manifest.json
+
+          targets="$(
+            python3 "$SCAN_SCRIPT" resolve \
+              --manifest release-manifest.json \
+              --registry "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          )"
+
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "Deployed release: ${deployed}"
+
+  published-images:
+    name: Published ${{ matrix.name }} image
+    needs:
+      - plan
+      - resolve-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-release.outputs.targets) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-session-name: CampusDeskSecurityScan
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Scan the deployed digest
+        id: scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.image }}
+          scan-type: image
+          format: json
+          output: scan-${{ matrix.name }}.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: ${{ needs.plan.outputs.ignore_unfixed }}
+          vuln-type: os,library
+          scanners: vuln
+          exit-code: '0'
+
+      - name: Reconcile findings with issues
+        if: ${{ steps.scan.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ matrix.subject }}
+          REPOSITORY: ${{ matrix.repository }}
+          DIGEST: ${{ matrix.digest }}
+          RELEASE: ${{ matrix.release }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+          SCAN_FILE: scan-${{ matrix.name }}.json
+        run: |
+          set -euo pipefail
+
+          if [[ "$SUBJECT" == "campusdesk/backend" ]]; then
+            exposure="Runs the public API. A CRITICAL or HIGH finding in php, openssl or libc here is reachable and should be treated as urgent."
+          else
+            exposure="Serves static assets and proxies /api; it does not parse untrusted XML or run application code. Reachability is limited, but the package still ships in the artifact that runs."
+          fi
+
+          context="$(mktemp)"
+          jq -n \
+            --arg artifact "$REPOSITORY" \
+            --arg digest "$DIGEST" \
+            --arg release "$RELEASE" \
+            --arg dockerfile "$DOCKERFILE" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --arg exposure "$exposure" \
+            '{
+              artifact: $artifact,
+              digest: $digest,
+              release: $release,
+              dockerfile: $dockerfile,
+              run_url: $run_url,
+              exposure: $exposure
+            }' > "$context"
+
+          flags=(--report-issues)
+          if [[ "$REPORT_ISSUES" != "true" ]]; then
+            flags=(--no-report-issues)
+          fi
+
+          python3 "$SCAN_SCRIPT" report \
+            --subject "$SUBJECT" \
+            --kind image \
+            --input "$SCAN_FILE" \
+            --context "$context" \
+            --repo "$GITHUB_REPOSITORY" \
+            --label "$ISSUE_LABEL" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            "${flags[@]}"
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-scan-published-${{ matrix.name }}
+          path: scan-${{ matrix.name }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  lockfiles:
+    name: Lockfile ${{ matrix.name }}
+    needs:
+      - plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      issues: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frontend-npm
+            path: Frontend
+            lockfile: Frontend/package-lock.json
+            subject: Frontend/package-lock.json
+            ecosystem: npm
+            exposure: The frontend image ships only dist/, so npm packages never appear in an image scan. A vulnerable package can still reach the browser bundle through the build.
+          - name: backend-composer
+            path: campusdesk
+            lockfile: campusdesk/composer.lock
+            subject: campusdesk/composer.lock
+            ecosystem: composer
+            exposure: These packages run in the backend image. A finding that is loaded per request is reachable from the public API; one that is only used by an Artisan command is less urgent.
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Verify the lockfile exists
+        shell: bash
+        env:
+          LOCKFILE: ${{ matrix.lockfile }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "$LOCKFILE" ]]; then
+            echo "The expected lockfile ${LOCKFILE} is missing; check the scan target."
+            exit 1
+          fi
+
+      - name: Scan the lockfile
+        id: scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ matrix.path }}
+          skip-dirs: node_modules,vendor,dist,storage,public/build
+          format: json
+          output: scan-${{ matrix.name }}.json
+          severity: CRITICAL,HIGH
+          ignore-unfixed: ${{ needs.plan.outputs.ignore_unfixed }}
+          vuln-type: library
+          scanners: vuln
+          exit-code: '0'
+
+      - name: Reconcile findings with issues
+        if: ${{ steps.scan.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT: ${{ matrix.subject }}
+          LOCKFILE: ${{ matrix.lockfile }}
+          ECOSYSTEM: ${{ matrix.ecosystem }}
+          EXPOSURE: ${{ matrix.exposure }}
+          REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+          SCAN_FILE: scan-${{ matrix.name }}.json
+        run: |
+          set -euo pipefail
+
+          context="$(mktemp)"
+          jq -n \
+            --arg artifact "$LOCKFILE" \
+            --arg lockfile "$LOCKFILE" \
+            --arg ecosystem "$ECOSYSTEM" \
+            --arg exposure "$EXPOSURE" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            '{
+              artifact: $artifact,
+              lockfile: $lockfile,
+              ecosystem: $ecosystem,
+              exposure: $exposure,
+              run_url: $run_url
+            }' > "$context"
+
+          flags=(--report-issues)
+          if [[ "$REPORT_ISSUES" != "true" ]]; then
+            flags=(--no-report-issues)
+          fi
+
+          python3 "$SCAN_SCRIPT" report \
+            --subject "$SUBJECT" \
+            --kind lockfile \
+            --input "$SCAN_FILE" \
+            --context "$context" \
+            --repo "$GITHUB_REPOSITORY" \
+            --label "$ISSUE_LABEL" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            "${flags[@]}"
+
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-scan-lockfile-${{ matrix.name }}
+          path: scan-${{ matrix.name }}.json
+          if-no-files-found: ignore
+          retention-days: 30
