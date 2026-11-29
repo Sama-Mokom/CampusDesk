@@ -1,6 +1,6 @@
 # CampusDesk — Security Documentation
 
-**Last reviewed:** 21 October 2026
+**Last reviewed:** 29 November 2026
 
 ## Authentication Mechanism
 
@@ -133,6 +133,8 @@ PHPUnit regression tests in `SequentialRoutingPreservationTest` lock this behavi
 
 10. **Staging remains private and single-hosted** — access is still through an SSH tunnel and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
 
+11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the pinned base `nginx:alpine@sha256:b50897…` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. It still fails the release scan gate, so the remediation is a base digest bump, handled separately from feature work. See "Container and Dependency Vulnerability Scanning" for why this was invisible until a PR ran.
+
 ## Staging Credential Remediation
 
 Two staging-only Artisan commands provide the approved path:
@@ -155,6 +157,71 @@ The 9 October 2026 staging execution retained three role personas with separate 
 - The recovery stack adds resource-scoped access to the managed S3 backup prefix, exact KMS key, encrypted SNS topic, and `CampusDesk/Backup` heartbeat metric. It does not grant general S3, KMS, or SNS administration.
 - The managed recovery bucket is private, versioned, encrypted with the customer-managed KMS key, and rejects insecure transport. Recovery configuration on EC2 is root-owned mode `0600`.
 - Repository changes to Compose or the host script are not silently copied by the deployment workflow and require a separate reviewed host update.
+
+## Container and Dependency Vulnerability Scanning
+
+**Status:** design of record. The release scan in `ci.yml` is implemented; the scheduled workflow described here is not yet added.
+
+### Why a schedule exists alongside the release gate
+
+Container base images are pinned by digest, so the OS packages inside them are frozen until someone rebuilds against a newer base. The existing Trivy steps in `ci.yml` run only when a PR builds an image or when `development` publishes one, which means a CVE fixed upstream can sit inside a digest-pinned image indefinitely and is discovered the next time someone opens a pull request.
+
+A worked example: the frontend runtime image `nginx:alpine@sha256:b50897…` still carries Alpine 3.24.4 with `libxml2 2.13.9-r3`, which has six HIGH advisories fixed in `2.13.9-r4/r5`. Nothing about that image changed — the pin guarantees it cannot change — so a release-time gate can only report it after the fact.
+
+The scheduled scan answers a different question: *what changed upstream since we last built?*
+
+### Three scan surfaces
+
+| Tier | Target | What it reports | Why it is separate |
+|---|---|---|---|
+| 1 | **Published ECR images**, by digest | Exposure in the artifact that actually runs | Scanning a digest needs no rebuild and is authoritative for what is deployed |
+| 2 | **Upstream base tags** — `nginx:alpine`, `php:8.3-apache`, `node:26-alpine`, `composer:2` | "A newer base exists that carries the fix" | Tier 1 can never change on its own because of digest pinning. This is the early-warning tier |
+| 3 | **Lockfiles** — `Frontend/package-lock.json`, `campusdesk/composer.lock` | npm and Composer advisories | The frontend image ships only `dist/`, so npm packages never appear in an image scan |
+
+Tier 2 is the one that would have surfaced the `libxml2` findings before a feature PR did.
+
+### Placement and cadence
+
+- New `.github/workflows/security-scan.yml`, triggered by `on: schedule` (daily, off-peak) and `on: workflow_dispatch`.
+- Kept out of `ci.yml`: a security scan reports, it does not block a release. The existing gate on published images stays exactly where it is.
+- `ignore-unfixed: true`, `severity: CRITICAL,HIGH`, `vuln-type: os,library`, `scanners: vuln` — matching the release gate, so both surfaces agree on what counts as actionable.
+- Scheduled workflows run only from the default branch, and GitHub disables a schedule after 60 days of repository inactivity. The manual dispatch trigger exists partly for that reason.
+- The workflow must not fail the run on findings (`exit-code: '0'`); the alert path is the issue, not a red run nobody watches.
+
+### Alerting
+
+**GitHub Issues is the alert channel.** `issues: write`, no external service, no secret, permanent searchable record.
+
+Rules that keep it usable:
+
+- One issue per subject, with a stable title: `[security] libxml2 in campusdesk/frontend`.
+- Search open issues for that title before creating; comment only when the finding set changes (package, installed version, severity).
+- Close the issue automatically when a scan for that subject comes back clean.
+- The issue body names the affected image or lockfile, the installed and fixed versions, the advisory links, and the remediation path.
+
+Other channels — chat webhooks, SNS, email — are deliberately **not** wired up. They can be added later behind the same scan without changing what is scanned.
+
+### Remediation rules for findings
+
+Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly two fixes, and the issue should say which applies:
+
+1. **Bump the base digest** in `Frontend/Dockerfile` or `campusdesk/Dockerfile` to a base that carries the patched package. Preferred: the build stays deterministic and `verify-reproducibility` still holds.
+2. **If upstream has not rebuilt yet**, pin the package explicitly (`apk add --no-cache "libxml2=2.13.9-r5"`). This fails loudly when Alpine prunes that revision instead of drifting.
+
+`apk upgrade --no-cache` is not the preferred remedy: it makes the image content depend on when it was built, which is precisely what the digest pins exist to prevent, and `verify-reproducibility` (two builds of the same commit) would not catch the drift.
+
+### Suggested rollout
+
+1. Scan only, with a job summary — read the noise level for a week.
+2. Add issue creation with the dedupe and auto-close rules for tiers 1 and 2.
+3. Add tier 3 lockfile scanning once the transitive npm signal is understood.
+4. Optionally upload SARIF to the Security tab for trends; it is a second consumer of the same findings, so it comes after the issues are trustworthy.
+
+### Open decisions
+
+- **`ignore-unfixed: true`** keeps the signal actionable but hides "no fix exists yet, still exposed". A monthly unfiltered report is a reasonable compromise.
+- **A stable reference for what is deployed.** Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running. The scan should read the digest recorded by the last successful deployment rather than guess.
+- **Severity is not urgency.** A `libxml2` XML-parsing CVE in a static-file nginx has near-zero reachable surface; a PHP or OpenSSL advisory in the backend image does not. Worth writing down so every alert does not read as equally urgent.
 
 ## Error Handling and Information Disclosure Prevention
 
