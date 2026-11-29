@@ -1,6 +1,6 @@
 # CampusDesk CI/CD and Operations Status
 
-**Last reviewed:** 26 November 2026
+**Last reviewed:** 29 November 2026
 
 This file is the entry point for the CampusDesk CI/CD work. Detailed implementation records live under `Docs/`.
 
@@ -38,6 +38,10 @@ The backend image bakes `APP_BUILD_SHA` and the commit-timestamp `APP_BUILD_TIME
 
 Deployments now require a published release manifest. A normal deployment must use the current `development` tip and the latest published release; re-deploying the current release is idempotent; a rollback requires `allow_previous_release` plus a reason and a target older than the deployed release. The operator procedure is in the handoff guide.
 
+### Scheduled vulnerability scan
+
+[security-scan.yml](.github/workflows/security-scan.yml) runs daily and on dispatch, deliberately outside the release path. The release gate answers "is this artifact acceptable to publish?"; the schedule answers "what changed upstream since we last built?". It scans three surfaces — the digests recorded by the last successful deployment, the upstream base tags derived from both Dockerfiles, and the npm and Composer lockfiles — and writes one deduplicated GitHub issue per package per subject. It never fails on findings; a red run means the scan could not run. The design, the issue rules and the operator notes are in [SECURITY.md](Docs/SECURITY.md#container-and-dependency-vulnerability-scanning); the decision is [ADR-18](Docs/DECISIONS.md#adr-18-scheduled-vulnerability-scanning-reports-through-issues-not-the-release-gate).
+
 ## Current status
 
 - [x] Repair and verify existing backend and frontend quality gates.
@@ -64,6 +68,7 @@ Deployments now require a published release manifest. A normal deployment must u
 - [x] Verify the first unattended systemd timer-triggered backup cycle.
 - [x] Deploy permanent account disablement and remediate every staging account still matching the known demonstration password.
 - [x] Verify retained-role access, a zero-result follow-up scan, application health, and a post-remediation off-site capture and isolated restore.
+- [x] Add the scheduled container and dependency vulnerability scan, with deduplicated GitHub issues as its alert channel.
 - [ ] Add DNS and HTTPS before controlled public staging access.
 
 ## Comprehensive implementation and operations guide

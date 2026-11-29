@@ -1,0 +1,183 @@
+# Implementation Plan: Container and Dependency Vulnerability Scanning
+
+Source design: [Docs/SECURITY.md](../Docs/SECURITY.md#container-and-dependency-vulnerability-scanning)
+(committed as the design of record in `d788821` and `fb3e544`).
+
+This file holds the plan, the task list and the verification record together.
+The pickup-receipts work needed two documents because it spanned schema, API,
+UI and email; this change is one reporting workflow plus the helper it calls, so
+splitting the criteria from the record would only add indirection.
+
+## Overview
+
+Base images are pinned by digest, and the only Trivy run today happens when a
+pull request or a `development` push builds an image. An OS package fixed
+upstream can therefore sit frozen inside a pin until an unrelated pull request
+happens to run the gate — which is exactly how the six HIGH `libxml2` advisories
+were found.
+
+The change adds a second, independent surface: a daily scheduled scan that asks
+*what changed upstream since we last built?* and records the answer where a
+human will see it. It scans the deployed digests, the upstream base tags and
+both lockfiles, and it files one deduplicated GitHub issue per package per
+subject. It never blocks a release and never fails a run because of a finding.
+
+## What was already in place
+
+| Piece | Where | State |
+|---|---|---|
+| Release gate on published digests (table + SARIF artifacts) | `ci.yml` `scan-release` | Untouched |
+| Release manifest recording `scan.status` | `ci.yml` `release-manifest` | Untouched |
+| Deployed-release record | `/campusdesk/staging/last-deployed-sha` | Read by tier 1 |
+| Digest-pinned `FROM` lines | both Dockerfiles | Read by the plan job |
+| Dependabot docker + Composer bumps | `.github/dependabot.yml` | The remediation path, not the detection path |
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | A separate workflow, not a scheduled trigger inside `ci.yml` | The gate blocks; the schedule reports. A red scheduled run would either block nothing or train people to ignore it, and the pressure would land on weakening the gate |
+| D2 | GitHub Issues is the only alert channel | No secret, no external service, and a permanent searchable record that survives a re-run |
+| D3 | One issue per **(package, subject)** with a stable title | `[security] libxml2 in campusdesk/frontend` is searchable and specific; one issue per image would bury the package list |
+| D4 | A fingerprint in a hidden body marker drives dedupe | Comment only when the advisory set, installed version, fixed versions or severity changes; re-rendering is not news |
+| D5 | Auto-close when a package disappears from a subject's scan | The open-issue list stays equal to the current finding set instead of growing into a log |
+| D6 | Tier 1 reads the deployment record and **fails** without it | Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running. Guessing would defeat the point of scanning the artifact that runs |
+| D7 | The base matrix is derived from the `FROM` lines at run time | A hardcoded matrix drifts the first time someone adds a base. A conflicting pin for one tag fails the plan job instead of scanning it once |
+| D8 | The helper is Python, not inline bash | The reconciliation rules are the part that produces either noise or silence. They need a stable fingerprint, a diff and a state marker, all of which are testable off-runner |
+| D9 | `exit-code: '0'` everywhere; unparsable reports fail the run | A half-finished scan must never look clean, and a finding must never look like an infrastructure failure |
+
+## Tasks
+
+Status at 29 November 2026 — all acceptance criteria below are met except where
+the row says otherwise.
+
+| Task | State |
+|---|---|
+| T1 — scan helper: matrix, drift, resolve, report | ✅ Done |
+| T2 — unit suite for the helper | ✅ Done (36 tests) |
+| T3 — `security-scan.yml` with the three tiers | ✅ Done |
+| T4 — issue lifecycle: create, dedupe, comment, close | ✅ Done |
+| T5 — documentation (SECURITY, ADR, CI-CD, TESTING) | ✅ Done |
+| T6 — local verification of the helper and the workflow blocks | ✅ Done |
+| T7 — first dispatch on `development` | ⬜ Waits for the merge |
+
+### T1 — Scan helper
+
+**Description:** `.github/scripts/security_scan/scan.py` with four subcommands:
+`matrix` (Dockerfile `FROM` → scan matrix), `drift` (pinned vs upstream digest),
+`resolve` (release manifest → two ECR digest references), and `report` (Trivy
+JSON + open issues → issue actions, summary and exit status).
+
+**Acceptance criteria:**
+- [x] `matrix` skips build-stage aliases and `scratch`, rejects malformed digests, deduplicates across Dockerfiles, and fails on conflicting pins for one tag
+- [x] `resolve` rejects a short SHA, a missing role, a malformed repository and an unpinned digest
+- [x] `drift` reports `current`, `stale`, `unknown` or `unpinned`, and writes `drift`/`pinned_digest`/`upstream_digest` to `GITHUB_OUTPUT`
+- [x] `report` groups findings by package, renders the body and the change comment, and closes only issues whose title belongs to the scanned subject
+- [x] A report without a `Results` key exits non-zero and closes nothing
+- [x] `--report-issues/--no-report-issues` and `--dry-run` never mutate the issue list when reporting is disabled
+
+**Verification:** `python -m unittest discover -s .github/scripts/security_scan/tests -v`.
+
+**Files:** `.github/scripts/security_scan/scan.py`
+
+### T2 — Unit suite
+
+**Description:** `unittest` coverage of every branch that can produce a wrong
+issue: parsing, resolution, drift, fingerprints, rendering, reconciliation and
+the `gh` argument paths.
+
+**Acceptance criteria:**
+- [x] 36 tests, no network, Docker, AWS or `gh` required
+- [x] The stub `gh` process proves `issue create --body-file` and `issue close --comment` are well-formed
+- [x] Second run with the same findings performs no comment, edit or create
+- [x] A clean scan closes only the packages of that subject
+- [x] `report_issues=false` performs no mutation but still reports
+- [x] The suite runs on every pull request as the `security-scan-helper` job in `ci.yml`
+
+**Verification:** the suite exits 0; a deliberate fingerprint change produces the
+update test failure.
+
+**Files:** `.github/scripts/security_scan/tests/test_scan.py`, `.github/workflows/ci.yml`
+
+### T3 — The workflow
+
+**Description:** `.github/workflows/security-scan.yml`: `plan` (options + derived
+base matrix), `base-images` (matrix over the tags), `resolve-release` (SSM →
+manifest → digests), `published-images` (matrix over the deployed digests),
+`lockfiles` (npm and Composer).
+
+**Acceptance criteria:**
+- [x] Daily `17 3 * * *` UTC plus `workflow_dispatch`, with `report_issues` and `include_unfixed` inputs
+- [x] `concurrency: security-scan`, `cancel-in-progress: false`
+- [x] Least-privilege permissions per job (`issues: write` and `id-token: write` only where needed)
+- [x] `severity: CRITICAL,HIGH`, `ignore-unfixed` derived from `include_unfixed`, `vuln-type` and `scanners` matching the release gate
+- [x] `exit-code: '0'`; a missing deployment record or an unparsable report fails the job
+- [x] Every job writes a findings table to the run summary and keeps its Trivy JSON as an artifact
+- [x] Build-stage images are scanned, and their exposure note says they are not shipped
+- [x] No AWS account identifier appears in an issue body
+
+**Verification:** YAML structure + `bash -n` on every `run:` block (T6).
+
+**Files:** `.github/workflows/security-scan.yml`
+
+### T4 — Issue lifecycle
+
+**Description:** The rules from the design, implemented in `reconcile()`: stable
+title, label, hidden state marker, comment on change, close on clean.
+
+**Acceptance criteria:**
+- [x] Issues carry the `security-scan` label, created with `gh label create --force`
+- [x] Same fingerprint → no API call beyond `issue list`
+- [x] Changed fingerprint → one delta comment plus a refreshed body
+- [x] Package absent from the subject's scan → one comment and a close
+- [x] An issue for another subject is never touched, even when titles share a suffix
+- [x] A body without a state marker (hand-edited, or filed by an older version) is rewritten rather than mis-diffed
+
+**Verification:** `ReconciliationTests` and `ReportCommandTests`.
+
+### T5 — Documentation
+
+**Acceptance criteria:**
+- [x] `SECURITY.md`: status, jobs, cadence, alerting rules, remediation, exposure notes, operations, deliberate exclusions, testing
+- [x] `DECISIONS.md`: ADR-18 recording the separate-workflow decision and its consequences
+- [x] `CI-CD.md`: the scheduled scan next to the release gate, plus a status checkbox
+- [x] `TESTING.md`: the new suite, its table, and how to run it
+- [x] `KNOWN ISSUES` item 11 cross-references the issues the scan will file
+- [x] No document claims a finding is fixed
+
+### T6 — Local verification
+
+**Acceptance criteria:**
+- [x] `matrix` produces exactly the four `FROM` images from both Dockerfiles
+- [x] 36 unit tests pass under both Python 3.12 and 3.14
+- [x] All eight `run:` blocks pass `bash -n`
+- [x] No tabs, trailing whitespace or duplicated top-level keys in the workflow
+
+### T7 — First run on `development`
+
+**Acceptance criteria:**
+- [ ] `workflow_dispatch` with `report_issues=false` completes and the summary matches expectations
+- [ ] A second dispatch with reporting enabled files the expected issues (the `libxml2` pair first)
+- [ ] The OIDC role can read `/campusdesk/staging/last-deployed-sha` and its manifest
+- [ ] A second scheduled run produces no new comments when nothing changed
+- [ ] The `security-scan` label exists
+
+## Verification record
+
+Local, 29 November 2026:
+
+- `python -m unittest discover -s .github/scripts/security_scan/tests` → 36 tests, OK under Python 3.12 (the runner's version) and 3.14 (the local one).
+- `python .github/scripts/security_scan/scan.py matrix --dockerfile campusdesk/Dockerfile --dockerfile Frontend/Dockerfile` → `composer:2`, `php:8.3-apache`, `node:26-alpine`, `nginx:alpine`, each with its pinned digest and source Dockerfile.
+- Every `run:` block in the workflow passed `bash -n`; the file has no tabs, trailing whitespace or duplicated top-level keys.
+- `ci.yml` gained the `security-scan-helper` job, so the suite is a pull-request gate rather than a local convention.
+
+Not verifiable locally, and therefore deferred to T7: a live Trivy database and
+image pull, ECR authentication, the SSM reads, and actual issue creation. The
+first dispatch with `report_issues=false` exists to exercise all of that without
+writing to the issue list.
+
+## Outstanding and follow-ups
+
+1. **IAM check.** Confirm the release-scan role can `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`. If not, add the read to that role before the schedule runs; a scheduled run that cannot read the record fails loudly rather than scanning the wrong image.
+2. **npm Dependabot.** `.github/dependabot.yml` does not track the npm ecosystem, so a tier 3 npm finding is a manual bump. Adding the ecosystem is a separate change, noted in `SECURITY.md`.
+3. **SARIF.** Uploading the same findings to the Security tab is the documented next consumer, after the issues are trustworthy and if code scanning is enabled on the repository.

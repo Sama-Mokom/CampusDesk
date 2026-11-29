@@ -9,6 +9,7 @@ Automated tests cover authentication, account disablement and credential remedia
 Current test suite baseline:
 - `php artisan test`: **224 tests passed (1146 assertions)**.
 - `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
+- `python -m unittest discover -s .github/scripts/security_scan/tests`: **36 tests passed** (security scan helper, 29 November).
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).
 - `npm run build` (`vite build`): last verified 18 November 2026; not rerun for the pickup feature.
@@ -197,12 +198,42 @@ Tests registration cascading dropdowns, modal focus trapping/accessibility, and 
 
 ---
 
+## Security Scan Tests (Python `unittest`)
+
+The scheduled vulnerability scan delegates its decisions to
+`.github/scripts/security_scan/scan.py`. That module has no third-party
+dependencies, so its suite runs anywhere Python 3 is available — no Docker, AWS,
+Trivy or `gh`:
+
+```bash
+python -m unittest discover -s .github/scripts/security_scan/tests -v
+```
+
+| Suite | Covers |
+|---|---|
+| `DockerfileMatrixTests` | `FROM` parsing, build stages, `scratch`, digest validation, cross-Dockerfile deduplication, conflicting pins |
+| `ReleaseResolutionTests` | release-manifest validation and the two ECR references |
+| `DriftTests` | `current`, `stale`, `unknown`, `unpinned`, and the `GITHUB_OUTPUT` contract |
+| `ReportModelTests` | Trivy JSON validation, grouping, severity ordering, fingerprint stability, state-marker round trip |
+| `BodyRenderingTests` | issue bodies per surface and the change-comment delta |
+| `ReconciliationTests` | create / unchanged / update / close rules, and `report_issues=false` |
+| `GhClientTests` | the real `gh` argument paths against a stub process |
+| `ReportCommandTests` | the CLI end to end, including refusal to close on an untrustworthy report |
+
+These tests run on every pull request as the `security-scan-helper` job in
+`ci.yml`, and can be run locally with the command above. They guard the
+reporting workflow, not application behaviour, which is why they are a separate
+job from the application suites.
+
+---
+
 ## Test Infrastructure
 
 | Tool | Installed | Used |
 |------|-----------|------|
 | PHPUnit 11.x | ✅ | ✅ Backend feature tests |
 | Vitest 2.x | ✅ | ✅ Frontend unit tests |
+| Python `unittest` (stdlib) | ✅ | ✅ Security scan helper tests |
 | `@vue/test-utils` | ✅ | ✅ Component mounting in Vitest |
 | jsdom | ✅ | ✅ Vitest `environment: 'jsdom'` |
 | Pest | ❌ Not installed | — |
@@ -226,4 +257,5 @@ Tests registration cascading dropdowns, modal focus trapping/accessibility, and 
 | In-app notification system | ✅ Covered by backend controller tests and `NotificationBell.spec.ts` |
 | Real-time push & WebSocket delivery | ✅ Covered by 9 backend feature tests and 4 frontend unit/integration test suites |
 | Admin endpoints & audit records | ✅ Covered across reference CRUD, user management, and administrative actions |
+| Scheduled vulnerability scan (scan helper) | ✅ Covered by 36 Python tests; first scheduled run pending merge |
 | Frontend E2E | ❌ Not covered (Playwright/Cypress not installed) |
