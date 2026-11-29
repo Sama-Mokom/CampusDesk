@@ -133,7 +133,7 @@ PHPUnit regression tests in `SequentialRoutingPreservationTest` lock this behavi
 
 10. **Staging remains private and single-hosted** — access is still through an SSH tunnel and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
 
-11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the pinned base `nginx:alpine@sha256:b50897…` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. It still fails the release scan gate, so the remediation is a base digest bump, handled separately from feature work. See "Container and Dependency Vulnerability Scanning" for why this was invisible until a PR ran.
+11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the pinned base `nginx:alpine@sha256:b50897…` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. It still fails the release scan gate, so the remediation is a base digest bump, handled separately from feature work. See "Container and Dependency Vulnerability Scanning" for why this was invisible until a PR ran. The scheduled scan now files it as `[security] libxml2 in campusdesk/frontend` and `[security] libxml2 in base image nginx:alpine`; filing the finding does not fix it, so the remediation is still open.
 
 ## Staging Credential Remediation
 
@@ -160,7 +160,7 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 ## Container and Dependency Vulnerability Scanning
 
-**Status:** design of record. The release scan in `ci.yml` is implemented; the scheduled workflow described here is not yet added.
+**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (36 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
 
 ### Why a schedule exists alongside the release gate
 
@@ -175,139 +175,105 @@ The scheduled scan answers a different question: *what changed upstream since we
 | Tier | Target | What it reports | Why it is separate |
 |---|---|---|---|
 | 1 | **Published ECR images**, by digest | Exposure in the artifact that actually runs | Scanning a digest needs no rebuild and is authoritative for what is deployed |
-| 2 | **Upstream base tags** — `nginx:alpine`, `php:8.3-apache`, `node:26-alpine`, `composer:2` | "A newer base exists that carries the fix" | Tier 1 can never change on its own because of digest pinning. This is the early-warning tier |
+| 2 | **Upstream base tags** — derived from the `FROM` lines | "A newer base exists that carries the fix" | Tier 1 can never change on its own because of digest pinning. This is the early-warning tier |
 | 3 | **Lockfiles** — `Frontend/package-lock.json`, `campusdesk/composer.lock` | npm and Composer advisories | The frontend image ships only `dist/`, so npm packages never appear in an image scan |
 
 Tier 2 is the one that would have surfaced the `libxml2` findings before a feature PR did.
 
-### Placement and cadence
+### Jobs
 
-- New `.github/workflows/security-scan.yml`, triggered by `on: schedule` (daily, off-peak) and `on: workflow_dispatch`.
-- Kept out of `ci.yml`: a security scan reports, it does not block a release. The existing gate on published images stays exactly where it is.
-- `ignore-unfixed: true`, `severity: CRITICAL,HIGH`, `vuln-type: os,library`, `scanners: vuln` — matching the release gate, so both surfaces agree on what counts as actionable.
-- Scheduled workflows run only from the default branch, and GitHub disables a schedule after 60 days of repository inactivity. The manual dispatch trigger exists partly for that reason.
-- The workflow must not fail the run on findings (`exit-code: '0'`); the alert path is the issue, not a red run nobody watches.
+| Job | Matrix | What it scans | Issue subject |
+|---|---|---|---|
+| `plan` | — | derives the base matrix from both Dockerfiles; resolves the run's options | — |
+| `base-images` | one row per `FROM` image | the upstream tag | `base image {tag}` |
+| `resolve-release` | — | reads `/campusdesk/staging/last-deployed-sha` and its release manifest | — |
+| `published-images` | backend, frontend | each deployed digest | `campusdesk/backend`, `campusdesk/frontend` |
+| `lockfiles` | npm, Composer | `Frontend/`, `campusdesk/` | `Frontend/package-lock.json`, `campusdesk/composer.lock` |
 
-### Workflow skeleton
+The base matrix is **derived from the Dockerfiles at run time**, not duplicated in the workflow: adding a `FROM` line adds a scan row, and two different pins for one tag fail the `plan` job instead of being silently scanned once. Build-stage images are included deliberately — `node:26-alpine` and `composer:2` only run at build time, but a compromise there still produces the published artifact.
 
-Illustrative, not the final file. The ellipses mark the three decisions listed under [Open decisions](#open-decisions); everything else is the intended shape.
+Tier 2 scans the **tag**, not the pinned digest, because that is the question it exists to answer: what would bumping the base give you? The pinned digest that actually runs is tier 1's job. The scan also records whether the pin has moved upstream (`stale`), is still current, is unpinned, or could not be resolved (`unknown`), and that state decides which remediation the issue recommends.
 
-```yaml
-name: Security scan
+Tier 1 scans the digest recorded by the last successful deployment. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running; if the deployment record or its release manifest is missing, the job fails instead of guessing.
 
-on:
-  schedule:
-    - cron: '17 3 * * *'        # daily, off-peak, not on the hour
-  workflow_dispatch:
+### Cadence, options and failure semantics
 
-permissions:
-  contents: read
-  issues: write                  # the alert channel
-  id-token: write                # OIDC to ECR
-
-concurrency:
-  group: security-scan
-  cancel-in-progress: false
-
-jobs:
-  base-images:                   # tier 2 — the early warning
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - nginx:alpine
-          - php:8.3-apache
-          - node:26-alpine
-          - composer:2
-    steps:
-      - uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ matrix.image }}
-          format: table
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          vuln-type: os,library
-          scanners: vuln
-          output: scan-${{ strategy.job-index }}.txt
-          exit-code: '0'         # report, don't fail the run
-      # …then one step that turns non-empty reports into issues
-
-  published-images:              # tier 1 — what you actually run
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      issues: write
-      id-token: write
-    steps:
-      - uses: aws-actions/configure-aws-credentials@v6.3.0
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-      - uses: aws-actions/amazon-ecr-login@v2
-      - name: Resolve the digest currently deployed
-        run: |
-          # scan the digest from your deploy manifest, not "latest"
-      - uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ env.DEPLOYED_IMAGE }}
-          # …same flags
-
-  lockfiles:                     # tier 3 — npm and composer
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: Frontend
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-      - uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: campusdesk
-          # …same flags
-```
-
-The matrix in `base-images` deliberately mirrors the four `FROM` lines across both Dockerfiles, including the build-stage images: `node:26-alpine` and `composer:2` only run at build time, but a compromise there still produces the published artifact.
+- `on: schedule` daily at `17 3 * * *` UTC (04:17 `Africa/Douala`, off-peak and not on the hour) and `on: workflow_dispatch`.
+- `workflow_dispatch` inputs: `report_issues` (default `true`) and `include_unfixed` (default `false`, which becomes `ignore-unfixed: true`).
+- `concurrency: security-scan` with `cancel-in-progress: false`: a second run queues instead of aborting a scan midway.
+- `severity: CRITICAL,HIGH`, `vuln-type: os,library`, `scanners: vuln` — matching the release gate, so both surfaces agree on what counts as actionable.
+- Findings never fail a run (`exit-code: '0'`). A red run means the scan itself could not run: an unreachable tag, a missing deployment record, a failed `gh` call. That deserves a different reaction from a vulnerability.
+- Each job writes its findings table to the run summary before it touches GitHub, so a run without issue reporting is still a readable report.
+- The raw Trivy JSON is kept as a `security-scan-*` artifact for 30 days.
 
 ### Alerting
 
-**GitHub Issues is the alert channel.** `issues: write`, no external service, no secret, permanent searchable record.
+**GitHub Issues is the alert channel.** `issues: write`, no external service, no secret, a permanent searchable record.
 
-Rules that keep it usable:
-
-- One issue per subject, with a stable title: `[security] libxml2 in campusdesk/frontend`.
-- Search open issues for that title before creating; comment only when the finding set changes (package, installed version, severity).
-- Close the issue automatically when a scan for that subject comes back clean.
-- The issue body names the affected image or lockfile, the installed and fixed versions, the advisory links, and the remediation path.
-
-Other channels — chat webhooks, SNS, email — are deliberately **not** wired up. They can be added later behind the same scan without changing what is scanned.
+- Issues carry the `security-scan` label, created on first use.
+- One issue per **package within a subject**, with a stable title:
+  - `[security] libxml2 in campusdesk/frontend`
+  - `[security] libxml2 in base image nginx:alpine`
+  - `[security] axios in Frontend/package-lock.json`
+- Each body carries a hidden state marker: a fingerprint over the advisory ids, the installed version, the fixed versions and the severities. The next scan compares it:
+  - title absent → create the issue;
+  - fingerprint unchanged → do nothing, not even a comment;
+  - fingerprint changed → one comment describing the delta (new and withdrawn advisories, version and severity changes) and a refreshed body;
+  - package absent from a later scan of the same subject → one comment and an automatic close.
+- The body names the artifact or lockfile, the image digest or release, the installed and fixed versions, the advisory table, the remediation path, an exposure note, and the run that found it.
+- A missing or unparsable Trivy report fails the run and closes nothing: a half-finished scan must never look clean.
+- Other channels — chat webhooks, SNS, email — remain deliberately unwired. They can be added later behind the same scan without changing what is scanned.
 
 ### Remediation rules for findings
 
-Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly two fixes, and the issue should say which applies:
+Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly two fixes, and the issue says which applies:
 
-1. **Bump the base digest** in `Frontend/Dockerfile` or `campusdesk/Dockerfile` to a base that carries the patched package. Preferred: the build stays deterministic and `verify-reproducibility` still holds.
-2. **If upstream has not rebuilt yet**, pin the package explicitly (`apk add --no-cache "libxml2=2.13.9-r5"`). This fails loudly when Alpine prunes that revision instead of drifting.
+1. **Bump the base digest** in `Frontend/Dockerfile` or `campusdesk/Dockerfile` to a base that carries the patched package. Preferred: the build stays deterministic and `verify-reproducibility` still holds. Dependabot already opens this digest bump weekly for both directories, so taking that pull request is the same change.
+2. **If upstream has not rebuilt yet**, pin the package explicitly (`apk add --no-cache "libxml2=2.13.9-r5"`, or the `apt-get install` equivalent). This fails loudly when the repository prunes that revision instead of drifting.
 
 `apk upgrade --no-cache` is not the preferred remedy: it makes the image content depend on when it was built, which is precisely what the digest pins exist to prevent, and `verify-reproducibility` (two builds of the same commit) would not catch the drift.
 
-### Suggested rollout
+Dependabot tracks the docker and Composer ecosystems for this repository; it does **not** track npm yet, so a tier 3 npm finding is a manual `npm install` and lockfile commit.
 
-1. Scan only, with a job summary — read the noise level for a week.
-2. Add issue creation with the dedupe and auto-close rules for tiers 1 and 2.
-3. Add tier 3 lockfile scanning once the transitive npm signal is understood.
-4. Optionally upload SARIF to the Security tab for trends; it is a second consumer of the same findings, so it comes after the issues are trustworthy.
+### Severity is not urgency
 
-### Open decisions
+Identical severities carry very different reachability, so every issue carries an exposure note chosen per subject:
 
-- **`ignore-unfixed: true`** keeps the signal actionable but hides "no fix exists yet, still exposed". A monthly unfiltered report is a reasonable compromise.
-- **A stable reference for what is deployed.** Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running. The scan should read the digest recorded by the last successful deployment rather than guess.
-- **Severity is not urgency.** A `libxml2` XML-parsing CVE in a static-file nginx has near-zero reachable surface; a PHP or OpenSSL advisory in the backend image does not. Worth writing down so every alert does not read as equally urgent.
+- **`nginx:alpine`, `campusdesk/frontend`** — serves static assets and proxies `/api`; it does not parse untrusted XML or run application code. A `libxml2` advisory here has near-zero reachable surface.
+- **`campusdesk/backend`, `php:8.3-apache`** — runs the public API. A CRITICAL or HIGH finding in PHP, OpenSSL or libc is reachable and is urgent.
+- **`node:26-alpine`, `composer:2`** — build-stage only; not shipped. A compromise of the build image can still alter the artifact, so it is not ignored.
+
+The note is written into the issue so that no alert reads as equally urgent as every other alert. It is a prompt for the reader, not a scoring system: the issue is filed for every CRITICAL/HIGH finding regardless.
+
+### Operating the scan
+
+1. **First week:** dispatch with `report_issues=false` and read the summary tables. Nothing is filed and nothing is closed; the point is to measure the noise before it becomes a backlog.
+2. **Then:** let the schedule run. Issues open with one per finding, dedupe on later runs, and close themselves when a scan comes back clean.
+3. **Monthly:** dispatch with `include_unfixed=true` for the unfiltered view. Findings with no fix yet are hidden by default so the issues stay actionable, but they are not invisible.
+4. **Re-running:** dispatch the workflow at any time; `report_issues=false` is the safe way to look without touching the issue list.
+5. **Inactivity:** GitHub disables a schedule after 60 days of repository inactivity. A manual dispatch re-arms it, and the release gate still runs on every pull request in the meantime.
+
+Prerequisites and assumptions:
+
+- The workflow reuses the release-scan OIDC role (`vars.AWS_ROLE_ARN`). It needs `ssm:GetParameter` on `/campusdesk/staging/*` and `/campusdesk/releases/*`, and pull access to both ECR repositories. It needs no write access to either.
+- `issues: write` on the job; `gh` (used by the reporting script) is preinstalled on `ubuntu-24.04` runners.
+- Scheduled workflows only run from the default branch, which is `development` here.
+- If the repository has issues disabled or the workflow token cannot write issues, the run fails visibly instead of reporting nowhere.
+
+### Not implemented, on purpose
+
+- **SARIF and the Security tab.** It is a second consumer of the same findings and comes after the issues are trustworthy. It also needs GitHub code scanning on the repository.
+- **Automatic remediation.** The scan files findings; it does not push bumps or dismiss them.
+- **External alerting.** Chat, email and SNS add a secret and a destination to maintain. The issue is the record.
+- **Suppression lists and SLAs.** A finding accepted as a risk is closed by a human with a comment; the next scan re-files it if it is still present. The issue is evidence of the current state, not a triage workflow.
+
+### Testing
+
+```bash
+python -m unittest discover -s .github/scripts/security_scan/tests -v
+```
+
+The suite covers Dockerfile parsing (build stages, deduplication, conflicting pins, malformed digests), release-manifest resolution, all four drift states, report validation, body and comment rendering, and the create/update/unchanged/close rules against a recording double plus a stub `gh` process. It needs no Docker, AWS, Trivy or network, and it runs on every pull request as the `security-scan-helper` job in `ci.yml`.
 
 ## Error Handling and Information Disclosure Prevention
 

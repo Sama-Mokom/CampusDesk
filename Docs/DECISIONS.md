@@ -1,6 +1,6 @@
 # CampusDesk — Architecture Decision Record (ADR)
 
-**Last reviewed:** 18 November 2026
+**Last reviewed:** 29 November 2026
 
 Each entry: Decision, Context, Options Considered, Decision Made, Reasoning, Consequences, Status.
 
@@ -360,3 +360,33 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - The receipt PDF must stay small enough to survive a mail server. dompdf embeds font families unless subsetting is enabled, which produced a 1.1 MB one-page receipt that a sandbox silently dropped while the email body still claimed an attachment. Subsetting keeps it near 32 KB, and a size guard test enforces the ceiling.
 
 **Status:** ✅ Implemented (28 November 2026).
+
+---
+
+## ADR-18: Scheduled Vulnerability Scanning Reports Through Issues, Not the Release Gate
+
+**Context:** Base images are pinned by digest, so the OS packages inside them cannot change until someone rebuilds against a newer base. Trivy already runs in `ci.yml`, but only when a pull request builds an image or a `development` push publishes one. A CVE fixed upstream can therefore sit frozen in a pin until the next unrelated pull request happens to run the gate — which is how the `libxml2` advisories surfaced. The scan has to answer a different question from the gate: *what changed upstream since we last built?*
+
+**Options considered:**
+- A. Add a scheduled trigger to `ci.yml` and let the existing gate fail the scheduled run.
+- B. Add a separate scheduled workflow that reports into GitHub Issues and never fails on findings.
+- C. Rely on Dependabot alerts and delegate triage to a third-party scanning service.
+
+**Decision:** B — [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml) scans three surfaces daily (the deployed digests, the upstream base tags, and the two lockfiles) and files one deduplicated issue per package per subject. A small standard-library Python helper, [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), owns the decisions, and its suite runs without Docker, AWS, Trivy or network.
+
+**Reasoning:** A conflates two different failure modes. A gate blocks a release because the artifact is unacceptable; a schedule reports because the world moved. Making the schedule red for a finding would either block nothing useful or teach everyone to ignore the run, and the pressure would land on weakening the gate. B keeps the gate exactly as it is, gives a permanent searchable record without a new secret or external service, and its dedupe and auto-close rules keep the open-issue list equal to the current finding set rather than a growing log.
+
+C does not solve the problem that produced the incident. Dependabot's docker ecosystem opens digest bumps but does not read what is inside the pinned image, so an advisory fixed upstream in a base that has not republished stays invisible. Dependabot stays the remediation path — it opens the same bump the issue recommends — not the detection path.
+
+The reconciliation rules are the part most likely to cause noise or lose a finding: stable titles, a fingerprint over the advisory ids and versions, a comment only on change, a close only on a clean scan. That is why they live in a tested module instead of an inline shell block; the alternative is debugging cron-driven issue spam.
+
+**Consequences:**
+- Three new pieces: the workflow, the `security-scan` label it creates on first use, and the helper plus its 36 tests — and the tests run on every pull request as the `security-scan-helper` job in `ci.yml`.
+- The job reuses the release-scan OIDC role and therefore needs `ssm:GetParameter` on `/campusdesk/staging/*` and `/campusdesk/releases/*` in addition to ECR pull access.
+- Tier 1 fails loudly when `/campusdesk/staging/last-deployed-sha` or its release manifest is missing. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running.
+- The base-image matrix is derived from the `FROM` lines at run time. Adding a base adds a row; pinning one tag two different ways fails the plan job.
+- Findings never fail a run (`exit-code: '0'`). A red run now means the scan could not run, which is a different alert with a different owner.
+- Scheduled workflows only run from the default branch and GitHub disables them after 60 days of repository inactivity; the dispatch trigger exists for both reasons.
+- SARIF upload, external alerting, suppression lists and automatic remediation remain out of scope, so nothing here changes how a release is blocked.
+
+**Status:** ✅ Implemented (29 November 2026). The workflow and helper are tested locally; the first scheduled run and issue creation wait for the merge to `development`.
