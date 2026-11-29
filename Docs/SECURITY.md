@@ -188,6 +188,92 @@ Tier 2 is the one that would have surfaced the `libxml2` findings before a featu
 - Scheduled workflows run only from the default branch, and GitHub disables a schedule after 60 days of repository inactivity. The manual dispatch trigger exists partly for that reason.
 - The workflow must not fail the run on findings (`exit-code: '0'`); the alert path is the issue, not a red run nobody watches.
 
+### Workflow skeleton
+
+Illustrative, not the final file. The ellipses mark the three decisions listed under [Open decisions](#open-decisions); everything else is the intended shape.
+
+```yaml
+name: Security scan
+
+on:
+  schedule:
+    - cron: '17 3 * * *'        # daily, off-peak, not on the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write                  # the alert channel
+  id-token: write                # OIDC to ECR
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+jobs:
+  base-images:                   # tier 2 — the early warning
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - nginx:alpine
+          - php:8.3-apache
+          - node:26-alpine
+          - composer:2
+    steps:
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.image }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+          scanners: vuln
+          output: scan-${{ strategy.job-index }}.txt
+          exit-code: '0'         # report, don't fail the run
+      # …then one step that turns non-empty reports into issues
+
+  published-images:              # tier 1 — what you actually run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: Resolve the digest currently deployed
+        run: |
+          # scan the digest from your deploy manifest, not "latest"
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.DEPLOYED_IMAGE }}
+          # …same flags
+
+  lockfiles:                     # tier 3 — npm and composer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: Frontend
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: campusdesk
+          # …same flags
+```
+
+The matrix in `base-images` deliberately mirrors the four `FROM` lines across both Dockerfiles, including the build-stage images: `node:26-alpine` and `composer:2` only run at build time, but a compromise there still produces the published artifact.
+
 ### Alerting
 
 **GitHub Issues is the alert channel.** `issues: write`, no external service, no secret, permanent searchable record.
