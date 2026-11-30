@@ -28,3 +28,24 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+
+    # One pull request a week for the routine updates. Majors are ignored
+    # below because each one needs a coordinated change, not an isolated
+    # bump: they would otherwise fill the queue and hide the adoptable ones.
+    groups:
+      frontend-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/plugin-vue"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "tailwindcss"
+        update-types: ["version-update:semver-major"]
+
