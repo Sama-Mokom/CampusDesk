@@ -188,17 +188,22 @@ def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | None]]:
 # ---------------------------------------------------------------------------
 
 
-def resolve_targets(manifest: dict[str, Any], registry: str) -> list[dict[str, str]]:
-    """Turn a release manifest into the two scannable ECR references.
+def resolve_targets(manifest: dict[str, Any]) -> list[dict[str, str]]:
+    """Turn a release manifest into the two scannable image targets.
 
     The manifest is what was actually published and deployed, so it is the
     authority for both repository and digest; nothing here guesses from tags.
     The Dockerfile is recorded alongside each role so the issue can name the
     file a digest bump belongs in.
-    """
 
-    if not registry or "/" in registry:
-        raise ScanError(f"Registry {registry!r} is not a registry host.")
+    The registry host is deliberately **not** part of the result. It contains
+    the AWS account id, which ``aws-actions/configure-aws-credentials``
+    registers as a masked value, and GitHub silently drops a job output that
+    contains one: ``Skip output 'targets' since it may contain secret.`` That
+    left the ``published-images`` matrix with an empty string on the first real
+    run. The matrix job builds the pull reference from repository variables
+    instead, so nothing masked ever crosses an output boundary.
+    """
 
     sha = str(manifest.get("sha") or "")
     if not COMMIT_RE.fullmatch(sha):
@@ -234,7 +239,6 @@ def resolve_targets(manifest: dict[str, Any], registry: str) -> list[dict[str, s
             {
                 "name": role,
                 "subject": f"campusdesk/{role}",
-                "image": f"{registry}/{repository}@{digest}",
                 "digest": digest,
                 "repository": repository,
                 "release": sha,
@@ -1274,7 +1278,7 @@ def command_resolve(arguments: argparse.Namespace) -> int:
     if not isinstance(manifest, dict):
         raise ScanError("The release manifest is not a JSON object.")
 
-    targets = resolve_targets(manifest, arguments.registry)
+    targets = resolve_targets(manifest)
     print(json.dumps(targets, separators=(",", ":")))
     return 0
 
@@ -1379,7 +1383,6 @@ def build_parser() -> argparse.ArgumentParser:
         "resolve", help="resolve a release manifest into images"
     )
     resolve.add_argument("--manifest", required=True)
-    resolve.add_argument("--registry", required=True)
     resolve.set_defaults(handler=command_resolve)
 
     drift = subparsers.add_parser(

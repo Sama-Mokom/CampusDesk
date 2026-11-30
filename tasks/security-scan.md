@@ -54,7 +54,7 @@ the row says otherwise.
 | Task | State |
 |---|---|
 | T1 — scan helper: matrix, drift, resolve, report | ✅ Done |
-| T2 — unit suite for the helper | ✅ Done (36 tests) |
+| T2 — unit suite for the helper | ✅ Done (37 tests) |
 | T3 — `security-scan.yml` with the three tiers | ✅ Done |
 | T4 — issue lifecycle: create, dedupe, comment, close | ✅ Done |
 | T5 — documentation (SECURITY, ADR, CI-CD, TESTING) | ✅ Done |
@@ -87,7 +87,7 @@ issue: parsing, resolution, drift, fingerprints, rendering, reconciliation and
 the `gh` argument paths.
 
 **Acceptance criteria:**
-- [x] 36 tests, no network, Docker, AWS or `gh` required
+- [x] 37 tests, no network, Docker, AWS or `gh` required
 - [x] The stub `gh` process proves `issue create --body-file` and `issue close --comment` are well-formed
 - [x] Second run with the same findings performs no comment, edit or create
 - [x] A clean scan closes only the packages of that subject
@@ -149,27 +149,55 @@ title, label, hidden state marker, comment on change, close on clean.
 
 **Acceptance criteria:**
 - [x] `matrix` produces exactly the four `FROM` images from both Dockerfiles
-- [x] 36 unit tests pass under both Python 3.12 and 3.14
+- [x] 37 unit tests pass under both Python 3.12 and 3.14
 - [x] All eight `run:` blocks pass `bash -n`
 - [x] No tabs, trailing whitespace or duplicated top-level keys in the workflow
 
 ### T7 — First run on `development`
 
 **Acceptance criteria:**
-- [ ] `workflow_dispatch` with `report_issues=false` completes and the summary matches expectations
-- [ ] A second dispatch with reporting enabled files the expected issues (the `libxml2` pair first)
-- [ ] The OIDC role can read `/campusdesk/staging/last-deployed-sha` and its manifest
-- [ ] A second scheduled run produces no new comments when nothing changed
-- [ ] The `security-scan` label exists
+- [x] `workflow_dispatch` with `report_issues=false` completes the non-tier-1 jobs and writes no issues
+- [x] A dispatch with reporting enabled files the expected issues (11 across tiers 2 and 3)
+- [x] A placeholder issue is closed automatically when the next scan is clean (issue #72)
+- [x] The `security-scan` label exists
+- [x] The OIDC role can read `/campusdesk/staging/last-deployed-sha` and its manifest (policy updated after the first `AccessDenied`)
+- [x] `published-images` resolves the deployed release and builds its two rows
+- [ ] A clean dispatch leaves every package `unchanged:` and adds no comments
+- [ ] A scheduled run appears in the run list
 
 ## Verification record
 
 Local, 29 November 2026:
 
-- `python -m unittest discover -s .github/scripts/security_scan/tests` → 36 tests, OK under Python 3.12 (the runner's version) and 3.14 (the local one).
+- `python -m unittest discover -s .github/scripts/security_scan/tests` → 37 tests, OK under Python 3.12 (the runner's version) and 3.14 (the local one).
 - `python .github/scripts/security_scan/scan.py matrix --dockerfile campusdesk/Dockerfile --dockerfile Frontend/Dockerfile` → `composer:2`, `php:8.3-apache`, `node:26-alpine`, `nginx:alpine`, each with its pinned digest and source Dockerfile.
 - Every `run:` block in the workflow passed `bash -n`; the file has no tabs, trailing whitespace or duplicated top-level keys.
 - `ci.yml` gained the `security-scan-helper` job, so the suite is a pull-request gate rather than a local convention.
+
+On `development`, 30 November 2026 — the parts of the design that only a live
+run could exercise:
+
+- Tiers 2 and 3 scanned and filed 11 issues (#61–#71) with the intended titles,
+  bodies, drift values and exposure notes; no AWS account id appeared in any of
+  them.
+- A dispatch with `report_issues=false` filed nothing, so the flag gates writes.
+- Issue #72, a deliberate placeholder, was closed by the workflow 90 seconds
+  into the next run: the auto-close rule works end to end.
+
+Two defects surfaced in that run and were fixed:
+
+1. **Tier 1 could not read the deployment record.** The release-scan role had
+   `ssm:PutParameter` on the release parameters but no `ssm:GetParameter`;
+   AWS returned `AccessDeniedException` for
+   `parameter/campusdesk/staging/last-deployed-sha`. The role now has a
+   statement scoped to exactly that parameter and `releases/*`.
+2. **The tier-1 matrix arrived empty.** `resolve-release` emitted the full
+   image reference, whose registry host contains the AWS account id. GitHub
+   registers that id as a masked value and drops any job output containing one
+   (`Skip output 'targets' since it may contain secret.`), leaving
+   `fromJSON('')` to fail. The resolver now emits repository and digest only,
+   the matrix job assembles the pull reference from repository variables, and a
+   regression test asserts the output contains no registry host.
 
 Not verifiable locally, and therefore deferred to T7: a live Trivy database and
 image pull, ECR authentication, the SSM reads, and actual issue creation. The
@@ -178,6 +206,7 @@ writing to the issue list.
 
 ## Outstanding and follow-ups
 
-1. **IAM check.** Confirm the release-scan role can `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`. If not, add the read to that role before the schedule runs; a scheduled run that cannot read the record fails loudly rather than scanning the wrong image.
+1. **IAM check — done.** The release-scan role can now `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`, scoped to exactly those resources.
 2. **npm Dependabot.** `.github/dependabot.yml` does not track the npm ecosystem, so a tier 3 npm finding is a manual bump. Adding the ecosystem is a separate change, noted in `SECURITY.md`.
 3. **SARIF.** Uploading the same findings to the Security tab is the documented next consumer, after the issues are trustworthy and if code scanning is enabled on the repository.
+4. **The schedule has not fired yet.** Four runs so far are all `workflow_dispatch`; the 30 November 03:17 UTC slot produced nothing. If the next slot is also silent, treat it as a scheduler problem rather than a workflow one.

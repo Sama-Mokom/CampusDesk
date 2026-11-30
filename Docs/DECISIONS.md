@@ -381,7 +381,7 @@ C does not solve the problem that produced the incident. Dependabot's docker eco
 The reconciliation rules are the part most likely to cause noise or lose a finding: stable titles, a fingerprint over the advisory ids and versions, a comment only on change, a close only on a clean scan. That is why they live in a tested module instead of an inline shell block; the alternative is debugging cron-driven issue spam.
 
 **Consequences:**
-- Three new pieces: the workflow, the `security-scan` label it creates on first use, and the helper plus its 36 tests — and the tests run on every pull request as the `security-scan-helper` job in `ci.yml`.
+- Three new pieces: the workflow, the `security-scan` label it creates on first use, and the helper plus its 37 tests — and the tests run on every pull request as the `security-scan-helper` job in `ci.yml`.
 - The job reuses the release-scan OIDC role and therefore needs `ssm:GetParameter` on `/campusdesk/staging/*` and `/campusdesk/releases/*` in addition to ECR pull access.
 - Tier 1 fails loudly when `/campusdesk/staging/last-deployed-sha` or its release manifest is missing. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running.
 - The base-image matrix is derived from the `FROM` lines at run time. Adding a base adds a row; pinning one tag two different ways fails the plan job.

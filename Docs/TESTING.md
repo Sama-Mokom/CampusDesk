@@ -9,7 +9,7 @@ Automated tests cover authentication, account disablement and credential remedia
 Current test suite baseline:
 - `php artisan test`: **224 tests passed (1146 assertions)**.
 - `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
-- `python -m unittest discover -s .github/scripts/security_scan/tests`: **36 tests passed** (security scan helper, 29 November).
+- `python -m unittest discover -s .github/scripts/security_scan/tests`: **37 tests passed** (security scan helper, 30 November).
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).
 - `npm run build` (`vite build`): last verified 18 November 2026; not rerun for the pickup feature.
@@ -212,7 +212,7 @@ python -m unittest discover -s .github/scripts/security_scan/tests -v
 | Suite | Covers |
 |---|---|
 | `DockerfileMatrixTests` | `FROM` parsing, build stages, `scratch`, digest validation, cross-Dockerfile deduplication, conflicting pins |
-| `ReleaseResolutionTests` | release-manifest validation and the two ECR references |
+| `ReleaseResolutionTests` | release-manifest validation, the two targets, and the rule that no registry host escapes into the matrix |
 | `DriftTests` | `current`, `stale`, `unknown`, `unpinned`, and the `GITHUB_OUTPUT` contract |
 | `ReportModelTests` | Trivy JSON validation, grouping, severity ordering, fingerprint stability, state-marker round trip |
 | `BodyRenderingTests` | issue bodies per surface and the change-comment delta |
@@ -257,5 +257,5 @@ job from the application suites.
 | In-app notification system | ✅ Covered by backend controller tests and `NotificationBell.spec.ts` |
 | Real-time push & WebSocket delivery | ✅ Covered by 9 backend feature tests and 4 frontend unit/integration test suites |
 | Admin endpoints & audit records | ✅ Covered across reference CRUD, user management, and administrative actions |
-| Scheduled vulnerability scan (scan helper) | ✅ Covered by 36 Python tests; first scheduled run pending merge |
+| Scheduled vulnerability scan (scan helper) | ✅ Covered by 37 Python tests; first scheduled run pending |
 | Frontend E2E | ❌ Not covered (Playwright/Cypress not installed) |

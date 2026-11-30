@@ -160,7 +160,7 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 ## Container and Dependency Vulnerability Scanning
 
-**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (36 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
+**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (37 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
 
 ### Why a schedule exists alongside the release gate
 
@@ -195,6 +195,10 @@ The base matrix is **derived from the Dockerfiles at run time**, not duplicated 
 Tier 2 scans the **tag**, not the pinned digest, because that is the question it exists to answer: what would bumping the base give you? The pinned digest that actually runs is tier 1's job. The scan also records whether the pin has moved upstream (`stale`), is still current, is unpinned, or could not be resolved (`unknown`), and that state decides which remediation the issue recommends.
 
 Tier 1 scans the digest recorded by the last successful deployment. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running; if the deployment record or its release manifest is missing, the job fails instead of guessing.
+
+That record is read with the release-scan OIDC role, which needs `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`. The role originally only had `PutParameter` on the release parameters, so the first tier 1 run failed on `AccessDenied`; the permission is scoped to exactly those two resources.
+
+The `resolve-release` output carries repository, digest and release only — never the registry host. The host contains the AWS account id, which the credentials action registers as a masked value, and GitHub silently drops any job output that contains one ("Skip output 'targets' since it may contain secret"), which empty-matrixed the first successful resolve. `published-images` assembles the pull reference from repository variables instead.
 
 ### Cadence, options and failure semantics
 
