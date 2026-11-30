@@ -82,7 +82,10 @@ describe('Echo Configuration and Sanctum Authorizer', () => {
     const config = getEchoConfig()
     expect(config.wsPort).toBe(8085)
 
-    window.location = originalLocation
+    // Restoring through the same untyped route the deletion above uses:
+    // TypeScript 5.9 types window.location as `string & Location`, so the
+    // direct assignment no longer type-checks.
+    ;(window as any).location = originalLocation
   })
 
   it('uses window.location.port when on a custom proxy or reverse-proxy port (not Vite dev range)', () => {
@@ -98,7 +101,7 @@ describe('Echo Configuration and Sanctum Authorizer', () => {
       expect(config.wsPort).toBe(Number(import.meta.env.VITE_REVERB_PORT))
     }
 
-    window.location = originalLocation
+    ;(window as any).location = originalLocation
   })
 
   it('authorizer calls api.post to /broadcasting/auth with socket_id and channel_name', async () => {
