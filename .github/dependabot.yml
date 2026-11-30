@@ -12,6 +12,15 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
 
+    # A digest refresh of the pinned tag is the tier-2 remediation and must
+    # keep arriving. A tag jump is a runtime upgrade instead: CI tests PHP 8.3
+    # and composer.json pins platform.php to 8.3.0, so 8.4 and later would be
+    # untested. Docker tags carry no semantic version, so this is a range in
+    # the versioning Dependabot derives from the tag.
+    ignore:
+      - dependency-name: "php"
+        versions: [">= 8.4"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -22,6 +31,30 @@ updates:
     directory: "/campusdesk"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
+
+    # Same shape as the npm entry: one routine pull request a week, and the
+    # framework stack's majors left for a planned upgrade. A Laravel major is
+    # a migration with its own release notes, and these packages track it.
+    # Development tooling keeps its majors visible; the suite gates them.
+    groups:
+      backend-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "laravel/framework"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "laravel/sanctum"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "laravel/reverb"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "laravel/tinker"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "laravel/breeze"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "npm"
     directory: "/Frontend"
@@ -36,7 +69,7 @@ updates:
     # reason: test-utils 2.6 documents a breaking change for plain object
     # props, and tsconfig 0.9 needs TypeScript >= 5.8 while this project pins
     # 5.7.3. Either one should fail on its own pull request, not inside a
-    # thirteen-way group.
+    # large group.
     groups:
       frontend-minor-and-patch:
         patterns:
@@ -61,4 +94,7 @@ updates:
         update-types: ["version-update:semver-major"]
       # Moves with the TypeScript upgrade, not on its own.
       - dependency-name: "@vue/tsconfig"
-
+      # typescript-eslint caps TypeScript below 6.1, so a 7.x pull request
+      # cannot install; it moves with the same toolchain upgrade.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
