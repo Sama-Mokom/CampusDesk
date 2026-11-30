@@ -169,20 +169,37 @@ class ReleaseResolutionTests(unittest.TestCase):
         return manifest
 
     def test_resolves_both_roles_by_digest(self) -> None:
-        targets = scan.resolve_targets(self.manifest(), "111.dkr.ecr.eu-north-1.amazonaws.com")
+        targets = scan.resolve_targets(self.manifest())
 
         self.assertEqual([target["name"] for target in targets], ["backend", "frontend"])
-        self.assertEqual(
-            targets[0]["image"],
-            f"111.dkr.ecr.eu-north-1.amazonaws.com/campusdesk-backend@{DIGEST_A}",
-        )
+        self.assertEqual(targets[0]["digest"], DIGEST_A)
+        self.assertEqual(targets[0]["repository"], "campusdesk-backend")
         self.assertEqual(targets[1]["subject"], "campusdesk/frontend")
         self.assertEqual(targets[1]["release"], SHA)
         self.assertEqual(targets[1]["dockerfile"], "Frontend/Dockerfile")
 
+    def test_targets_carry_no_registry_host(self) -> None:
+        """The matrix output must never contain the masked AWS account id.
+
+        GitHub drops a job output that contains a masked value, which emptied
+        the published-images matrix and failed the job on its first real run.
+        """
+
+        targets = scan.resolve_targets(self.manifest())
+        serialized = json.dumps(targets)
+
+        self.assertNotIn("image", targets[0])
+        self.assertNotIn("dkr.ecr", serialized)
+        self.assertNotIn("amazonaws.com", serialized)
+        self.assertNotIn("111", serialized)
+        self.assertEqual(
+            sorted(targets[0]),
+            ["digest", "dockerfile", "name", "release", "repository", "subject"],
+        )
+
     def test_rejects_a_short_sha(self) -> None:
         with self.assertRaises(scan.ScanError):
-            scan.resolve_targets(self.manifest(sha="deadbeef"), "registry.example.com")
+            scan.resolve_targets(self.manifest(sha="deadbeef"))
 
     def test_rejects_an_unpinned_image(self) -> None:
         broken = self.manifest(
@@ -190,7 +207,7 @@ class ReleaseResolutionTests(unittest.TestCase):
         )
 
         with self.assertRaises(scan.ScanError) as raised:
-            scan.resolve_targets(broken, "registry.example.com")
+            scan.resolve_targets(broken)
 
         self.assertIn("refusing to scan an unpinned image", str(raised.exception))
 
@@ -199,7 +216,7 @@ class ReleaseResolutionTests(unittest.TestCase):
         del manifest["frontend"]
 
         with self.assertRaises(scan.ScanError):
-            scan.resolve_targets(manifest, "registry.example.com")
+            scan.resolve_targets(manifest)
 
     def test_rejects_a_malformed_repository(self) -> None:
         broken = self.manifest(
@@ -207,7 +224,7 @@ class ReleaseResolutionTests(unittest.TestCase):
         )
 
         with self.assertRaises(scan.ScanError):
-            scan.resolve_targets(broken, "registry.example.com")
+            scan.resolve_targets(broken)
 
 
 class DriftTests(unittest.TestCase):

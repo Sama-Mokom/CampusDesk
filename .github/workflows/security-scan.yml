@@ -288,9 +288,6 @@ jobs:
       - name: Resolve the deployed digests
         id: resolve
         shell: bash
-        env:
-          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
           set -euo pipefail
 
@@ -339,10 +336,13 @@ jobs:
 
           targets="$(
             python3 "$SCAN_SCRIPT" resolve \
-              --manifest release-manifest.json \
-              --registry "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+              --manifest release-manifest.json
           )"
 
+          # The output deliberately carries repository and digest only. The
+          # registry host contains the AWS account id, which is a registered
+          # masked value, and GitHub drops any output containing one, which
+          # would leave the matrix empty.
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "Deployed release: ${deployed}"
 
@@ -382,9 +382,11 @@ jobs:
 
       - name: Scan the deployed digest
         id: scan
+        # The pull reference is assembled here, from repository variables, so
+        # the account id never travels through a job output (see resolve-release).
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ matrix.image }}
+          image-ref: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com/${{ matrix.repository }}@${{ matrix.digest }}
           scan-type: image
           format: json
           output: scan-${{ matrix.name }}.json
