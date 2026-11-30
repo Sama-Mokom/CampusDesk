@@ -207,6 +207,20 @@ writing to the issue list.
 ## Outstanding and follow-ups
 
 1. **IAM check — done.** The release-scan role can now `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`, scoped to exactly those resources.
-2. **npm Dependabot.** `.github/dependabot.yml` does not track the npm ecosystem, so a tier 3 npm finding is a manual bump. Adding the ecosystem is a separate change, noted in `SECURITY.md`.
+2. **npm Dependabot — done.** `.github/dependabot.yml` now tracks the npm ecosystem in `/Frontend`, so the six tier 3 findings arrive as weekly pull requests instead of staying manual.
 3. **SARIF.** Uploading the same findings to the Security tab is the documented next consumer, after the issues are trustworthy and if code scanning is enabled on the repository.
-4. **The schedule has not fired yet.** Four runs so far are all `workflow_dispatch`; the 30 November 03:17 UTC slot produced nothing. If the next slot is also silent, treat it as a scheduler problem rather than a workflow one.
+4. **The schedule has not fired yet.** Every run so far is `workflow_dispatch`; the 30 November 03:17 UTC slot produced nothing. If the next slot is also silent, treat it as a scheduler problem rather than a workflow one.
+
+## Remediation of the first scan (30 November 2026)
+
+The first clean run produced twelve issues, and three changes now address the
+container half of them:
+
+| Change | Addresses |
+|---|---|
+| `libxml2=2.13.9-r5` pinned in the frontend runtime stage | #69 (base tag), `campusdesk/frontend` (deployed digest), the release gate |
+| `php:8.3-apache` and `composer:2` digests bumped to upstream | the two `Base drift: stale` rows, and the `libzstd1` / `libxml2` findings in those bases |
+| npm added to Dependabot | the six `Frontend/package-lock.json` findings |
+
+The pin and the bumps take effect on the next release build; the issues stay
+open until a release built with them is scanned as the deployed digest.

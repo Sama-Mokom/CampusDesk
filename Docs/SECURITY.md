@@ -133,7 +133,7 @@ PHPUnit regression tests in `SequentialRoutingPreservationTest` lock this behavi
 
 10. **Staging remains private and single-hosted** — access is still through an SSH tunnel and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
 
-11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the pinned base `nginx:alpine@sha256:b50897…` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. It still fails the release scan gate, so the remediation is a base digest bump, handled separately from feature work. See "Container and Dependency Vulnerability Scanning" for why this was invisible until a PR ran. The scheduled scan now files it as `[security] libxml2 in campusdesk/frontend` and `[security] libxml2 in base image nginx:alpine`; filing the finding does not fix it, so the remediation is still open.
+11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the pinned base `nginx:alpine@sha256:7fc0fb4…` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. It still fails the release scan gate, so the remediation is a base digest bump, handled separately from feature work. See "Container and Dependency Vulnerability Scanning" for why this was invisible until a PR ran. The scheduled scan filed it as `[security] libxml2 in campusdesk/frontend` and `[security] libxml2 in base image nginx:alpine`. The tag is already current, so no digest bump can fix it; `Frontend/Dockerfile` now pins `libxml2=2.13.9-r5` in the runtime stage instead. The advisories stay open until a release built with the pin is deployed, and the base-image issue stays open until nginx republishes against the fixed Alpine package.
 
 ## Staging Credential Remediation
 
@@ -237,7 +237,7 @@ Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly t
 
 `apk upgrade --no-cache` is not the preferred remedy: it makes the image content depend on when it was built, which is precisely what the digest pins exist to prevent, and `verify-reproducibility` (two builds of the same commit) would not catch the drift.
 
-Dependabot tracks the docker and Composer ecosystems for this repository; it does **not** track npm yet, so a tier 3 npm finding is a manual `npm install` and lockfile commit.
+Dependabot tracks the docker, Composer and npm ecosystems for this repository, so a tier 2 digest or tier 3 lockfile finding usually arrives as a weekly pull request, and taking it is the same change. Only the tier 1 sequence — publish, then deploy — stays manual.
 
 ### Severity is not urgency
 
