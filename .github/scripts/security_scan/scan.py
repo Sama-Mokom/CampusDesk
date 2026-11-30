@@ -565,9 +565,10 @@ def lockfile_remediation(state: PackageState, context: dict[str, Any]) -> str:
                 "npm audit --audit-level=high",
                 "```",
                 "",
-                "Dependabot does not track the npm ecosystem for this repository yet, "
-                "so the bump is manual. The frontend image ships only `dist/`, which "
-                "is why this package never appears in an image scan.",
+                "Dependabot tracks the npm ecosystem for this repository and opens "
+                "the same bump weekly, so taking its pull request is the lower-risk "
+                "path. The frontend image ships only `dist/`, which is why this "
+                "package never appears in an image scan.",
             )
         )
 
