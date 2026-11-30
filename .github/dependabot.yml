@@ -32,10 +32,18 @@ updates:
     # One pull request a week for the routine updates. Majors are ignored
     # below because each one needs a coordinated change, not an isolated
     # bump: they would otherwise fill the queue and hide the adoptable ones.
+    # @vue/test-utils and @vue/tsconfig stay out of the group for the same
+    # reason: test-utils 2.6 documents a breaking change for plain object
+    # props, and tsconfig 0.9 needs TypeScript >= 5.8 while this project pins
+    # 5.7.3. Either one should fail on its own pull request, not inside a
+    # thirteen-way group.
     groups:
       frontend-minor-and-patch:
         patterns:
           - "*"
+        exclude-patterns:
+          - "@vue/test-utils"
+          - "@vue/tsconfig"
         update-types:
           - "minor"
           - "patch"
@@ -48,4 +56,9 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "tailwindcss"
         update-types: ["version-update:semver-major"]
+      # 5.x requires vite 7.3 or 8, so it belongs to the toolchain upgrade.
+      - dependency-name: "vue-router"
+        update-types: ["version-update:semver-major"]
+      # Moves with the TypeScript upgrade, not on its own.
+      - dependency-name: "@vue/tsconfig"
 
