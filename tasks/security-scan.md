@@ -162,8 +162,10 @@ title, label, hidden state marker, comment on change, close on clean.
 - [x] The `security-scan` label exists
 - [x] The OIDC role can read `/campusdesk/staging/last-deployed-sha` and its manifest (policy updated after the first `AccessDenied`)
 - [x] `published-images` resolves the deployed release and builds its two rows
-- [ ] A clean dispatch leaves every package `unchanged:` and adds no comments
-- [ ] A scheduled run appears in the run list
+- [x] Scanning a deployed release whose findings are fixed closes the deployed-image issue automatically (issue #74, release `6de2f36`)
+- [x] A lockfile update closes the tier 3 issues on the next scan (six npm findings, #61–#68)
+- [x] A clean dispatch leaves the remaining packages `unchanged:` with no new comments
+- [x] A scheduled run appears in the run list (30 November, delayed by about ten hours)
 
 ## Verification record
 
@@ -204,23 +206,41 @@ image pull, ECR authentication, the SSM reads, and actual issue creation. The
 first dispatch with `report_issues=false` exists to exercise all of that without
 writing to the issue list.
 
+On the evening of 30 November 2026 the loop closed. Release `6de2f36` was
+deployed with the libxml2 pin and the bumped php and composer digests, and the
+deployment summary recorded `Release scan: passed` and `Host scan status:
+passed`, so the release gate stopped blocking.
+
+- Run 46491246702 resolved that release's digests and scanned them: all ten
+  jobs succeeded, and issue #74 (`[security] libxml2 in campusdesk/frontend`)
+  closed itself with the clean-scan comment. The tier 1 path works against the
+  artifact that is actually running.
+- The same run closed the six npm findings (#61, #62, #64, #66, #67, #68) that
+  the lockfile update had fixed, and left five issues open: three upstream base
+  tags (`libxml2` in `nginx:alpine` and `composer:2`, `libzstd1` in
+  `php:8.3-apache`) and the two build-stage `node:26-alpine` packages.
+- The first scheduled run appeared at 13:42 UTC for the 03:17 UTC slot, about
+  ten hours late. The schedule is registered; GitHub's delay explains the wait,
+  not the workflow.
+
 ## Outstanding and follow-ups
 
 1. **IAM check — done.** The release-scan role can now `ssm:GetParameter` on `/campusdesk/staging/last-deployed-sha` and `/campusdesk/releases/*`, scoped to exactly those resources.
-2. **npm Dependabot — done.** `.github/dependabot.yml` now tracks the npm ecosystem in `/Frontend`, so the six tier 3 findings arrive as weekly pull requests instead of staying manual.
+2. **npm Dependabot — done.** `.github/dependabot.yml` tracks the npm, Composer and docker ecosystems, with the policy recorded in `SECURITY.md`.
 3. **SARIF.** Uploading the same findings to the Security tab is the documented next consumer, after the issues are trustworthy and if code scanning is enabled on the repository.
-4. **The schedule has not fired yet.** Every run so far is `workflow_dispatch`; the 30 November 03:17 UTC slot produced nothing. If the next slot is also silent, treat it as a scheduler problem rather than a workflow one.
+4. **The schedule is late, not absent.** The 30 November 03:17 UTC slot ran at 13:42 UTC. Expect variance from GitHub's scheduler; a completely absent run over two days would still be worth investigating.
 
 ## Remediation of the first scan (30 November 2026)
 
-The first clean run produced twelve issues, and three changes now address the
+The first clean run produced twelve issues, and three changes address the
 container half of them:
 
-| Change | Addresses |
-|---|---|
-| `libxml2=2.13.9-r5` pinned in the frontend runtime stage | #69 (base tag), `campusdesk/frontend` (deployed digest), the release gate |
-| `php:8.3-apache` and `composer:2` digests bumped to upstream | the two `Base drift: stale` rows, and the `libzstd1` / `libxml2` findings in those bases |
-| npm added to Dependabot | the six `Frontend/package-lock.json` findings |
+| Change | Addresses | State |
+|---|---|---|
+| `libxml2=2.13.9-r5` pinned in the frontend runtime stage | `campusdesk/frontend` (deployed digest), the release gate | Shipped in `6de2f36`; the deployed-image issue closed |
+| `php:8.3-apache` and `composer:2` digests bumped to upstream | the two `Base drift: stale` rows | Shipped; the upstream tags still carry the packages until they rebuild |
+| npm added to Dependabot | the six `Frontend/package-lock.json` findings | All six closed after the lockfile update |
 
-The pin and the bumps take effect on the next release build; the issues stay
-open until a release built with them is scanned as the deployed digest.
+The base-image issues remain open by design: they track the upstream tag, not
+our pin, and close when nginx, composer and the php image republish against
+fixed packages.
