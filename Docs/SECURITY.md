@@ -239,6 +239,16 @@ Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly t
 
 Dependabot tracks the docker, Composer and npm ecosystems for this repository, so a tier 2 digest or tier 3 lockfile finding usually arrives as a weekly pull request, and taking it is the same change. Only the tier 1 sequence — publish, then deploy — stays manual.
 
+### Dependency update policy
+
+Dependabot's version updates follow one rule: routine updates arrive grouped, and a major that needs a coordinated change is ignored until someone does that change.
+
+- **npm** (`/Frontend`) — minor and patch updates arrive as one weekly group. Majors are ignored for the frontend toolchain (`vite`, `@vitejs/plugin-vue`, `vitest`, `tailwindcss`, `vue-router`, `@vue/tsconfig`, `typescript`) because each needs a paired upgrade or a migration: vite 8 needs plugin-vue 6, vue-router 5 needs vite 7.3 or 8, Tailwind 4 moved its PostCSS plugin, and `typescript-eslint` caps TypeScript below 6.1. `@vue/test-utils` and `@vue/tsconfig` also stay out of the group so a breaking minor fails alone rather than taking eleven good updates with it.
+- **Composer** (`/campusdesk`) — the same grouping, with the Laravel runtime stack's majors ignored (`laravel/framework`, `laravel/sanctum`, `laravel/reverb`, `laravel/tinker`, `laravel/breeze`). A framework major is a migration with its own release notes, and those packages track it. Development tooling keeps its majors visible; the test suite gates them.
+- **Docker** — a digest refresh of the pinned tag is the tier 2 remediation and is never suppressed. A tag jump is a different thing: `php:8.3-apache` to `8.6-apache` swaps the runtime, and CI tests PHP 8.3 while `composer.json` pins `platform.php` to `8.3.0`, so `php` updates at `>= 8.4` are ignored. Docker tags carry no semantic version, so that range is matched against whatever version Dependabot derives from the tag, under the image's repository name. If a PHP 8.6 pull request appears anyway, the rule did not take effect — the name may need to be `library/php` — so delete it and triage by hand: same tag with a new digest is taken, a changed tag is closed with a note until a planned runtime upgrade.
+
+Ignore rules also apply to Dependabot's security-update pull requests, which is why each list holds only packages whose next major cannot be adopted in isolation. Advisory-driven work still arrives from the scan, and the effect of each rule is visible in the Dependabot update-job log under Insights → Dependency graph → Dependabot, rather than inferred from a quiet week.
+
 ### Severity is not urgency
 
 Identical severities carry very different reachability, so every issue carries an exposure note chosen per subject:
