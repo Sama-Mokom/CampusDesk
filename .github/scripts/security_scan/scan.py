@@ -449,8 +449,41 @@ def fingerprint(state: PackageState) -> str:
     return hashlib.sha256("\n".join(sorted(lines)).encode("utf-8")).hexdigest()[:32]
 
 
-def package_state_payload(state: PackageState) -> dict[str, Any]:
-    return {
+CONTEXT_FINGERPRINT_KEYS = (
+    "artifact",
+    "digest",
+    "release",
+    "base_image",
+    "pinned_digest",
+    "upstream_digest",
+    "drift",
+    "dockerfile",
+    "lockfile",
+    "ecosystem",
+    "exposure",
+)
+
+
+def context_fingerprint(context: dict[str, Any] | None) -> str:
+    """A stable hash of the facts the body states about the scan itself.
+
+    The finding fingerprint deliberately ignores these, so without a second
+    hash a change in the pinned digest, the upstream digest or the drift would
+    leave the body claiming something that is no longer true. ``run_url`` is
+    excluded so a new run does not rewrite every open body.
+    """
+
+    payload = {
+        key: str((context or {}).get(key) or "") for key in CONTEXT_FINGERPRINT_KEYS
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
+
+
+def package_state_payload(
+    state: PackageState, context: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "v": 1,
         "package": state.package,
         "fingerprint": fingerprint(state),
@@ -464,6 +497,11 @@ def package_state_payload(state: PackageState) -> dict[str, Any]:
             for finding in state.ordered()
         ],
     }
+
+    if context is not None:
+        payload["context"] = context_fingerprint(context)
+
+    return payload
 
 
 def encode_state(state: dict[str, Any]) -> str:
@@ -746,7 +784,7 @@ def render_body(
     generated = generated_at.strftime("%Y-%m-%d %H:%M UTC")
 
     parts: list[str] = [
-        encode_state(package_state_payload(state)),
+        encode_state(package_state_payload(state, context)),
         "",
         f"## {state.highest} vulnerabilities in `{state.package}`",
         "",
@@ -1196,8 +1234,14 @@ def reconcile(
 
         number = int(issue.get("number"))
         previous = decode_state(str(issue.get("body") or ""))
+        same_findings = previous is not None and previous.get(
+            "fingerprint"
+        ) == fingerprint(state)
+        context_changed = (
+            previous is None or previous.get("context") != context_fingerprint(context)
+        )
 
-        if previous and previous.get("fingerprint") == fingerprint(state):
+        if same_findings and not context_changed:
             outcomes.append(
                 IssueOutcome(
                     package=state.package,
@@ -1207,6 +1251,25 @@ def reconcile(
                 )
             )
             print(f"unchanged: {title} (#{number})")
+            continue
+
+        if same_findings:
+            # Nothing about the finding set changed, only a fact the body
+            # states (pin, upstream digest, drift). Rewrite the body so it
+            # stays truthful, but keep the comment stream for real changes.
+            if report_issues:
+                client.edit(number, body)
+
+            refreshed = "refreshed" if report_issues else "would refresh"
+            outcomes.append(
+                IssueOutcome(
+                    package=state.package,
+                    action=refreshed,
+                    number=number,
+                    title=title,
+                )
+            )
+            print(f"{refreshed}: {title} (#{number})")
             continue
 
         if report_issues:
