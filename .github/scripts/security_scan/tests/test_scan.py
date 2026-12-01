@@ -552,6 +552,54 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(second.comments, [])
         self.assertEqual(second.edits, [])
 
+    def test_context_only_change_refreshes_the_body_without_a_comment(self) -> None:
+        first = FakeGh()
+        scan.reconcile(
+            first, self.subject, "base", self.packages(), self.context(), NOW, True
+        )
+
+        moved = {
+            **self.context(),
+            "drift": "current",
+            "pinned_digest": DIGEST_B,
+            "upstream_digest": DIGEST_B,
+        }
+        second = FakeGh(first.issues)
+        outcomes = scan.reconcile(
+            second, self.subject, "base", self.packages(), moved, NOW, True
+        )
+
+        self.assertEqual([outcome.action for outcome in outcomes], ["refreshed"])
+        self.assertEqual(second.comments, [])
+        self.assertEqual(len(second.edits), 1)
+        self.assertIn("Base drift: `current`", second.edits[0]["body"])
+
+    def test_state_without_a_context_hash_is_refreshed(self) -> None:
+        """Bodies written before the context hash existed get rewritten."""
+
+        state = self.packages()["libxml2"]
+        legacy_body = (
+            scan.encode_state(scan.package_state_payload(state)) + "\n\nold body"
+        )
+        client = FakeGh(
+            [
+                {
+                    "number": 7,
+                    "title": f"[security] libxml2 in {self.subject}",
+                    "body": legacy_body,
+                    "url": "",
+                }
+            ]
+        )
+
+        outcomes = scan.reconcile(
+            client, self.subject, "base", self.packages(), self.context(), NOW, True
+        )
+
+        self.assertEqual([outcome.action for outcome in outcomes], ["refreshed"])
+        self.assertEqual(client.comments, [])
+        self.assertEqual(len(client.edits), 1)
+
     def test_changed_findings_comment_and_refresh_the_body(self) -> None:
         first = FakeGh()
         scan.reconcile(

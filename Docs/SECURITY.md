@@ -160,7 +160,7 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 ## Container and Dependency Vulnerability Scanning
 
-**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (37 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
+**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (39 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
 
 ### Why a schedule exists alongside the release gate
 
@@ -222,6 +222,7 @@ The `resolve-release` output carries repository, digest and release only — nev
 - Each body carries a hidden state marker: a fingerprint over the advisory ids, the installed version, the fixed versions and the severities. The next scan compares it:
   - title absent → create the issue;
   - fingerprint unchanged → do nothing, not even a comment;
+  - fingerprint unchanged but a fact the body states moved (pinned digest, upstream digest, base drift) → the body is rewritten silently, with no comment, so the issue describes the current state;
   - fingerprint changed → one comment describing the delta (new and withdrawn advisories, version and severity changes) and a refreshed body;
   - package absent from a later scan of the same subject → one comment and an automatic close.
 - The body names the artifact or lockfile, the image digest or release, the installed and fixed versions, the advisory table, the remediation path, an exposure note, and the run that found it.

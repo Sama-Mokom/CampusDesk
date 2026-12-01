@@ -9,7 +9,7 @@ Automated tests cover authentication, account disablement and credential remedia
 Current test suite baseline:
 - `php artisan test`: **224 tests passed (1146 assertions)**.
 - `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
-- `python -m unittest discover -s .github/scripts/security_scan/tests`: **37 tests passed** (security scan helper, 30 November).
+- `python -m unittest discover -s .github/scripts/security_scan/tests`: **39 tests passed** (security scan helper, 1 December).
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).
 - `npm run build` (`vite build`): last verified 18 November 2026; not rerun for the pickup feature.
@@ -257,5 +257,5 @@ job from the application suites.
 | In-app notification system | ✅ Covered by backend controller tests and `NotificationBell.spec.ts` |
 | Real-time push & WebSocket delivery | ✅ Covered by 9 backend feature tests and 4 frontend unit/integration test suites |
 | Admin endpoints & audit records | ✅ Covered across reference CRUD, user management, and administrative actions |
-| Scheduled vulnerability scan (scan helper) | ✅ Covered by 37 Python tests; first scheduled run pending |
+| Scheduled vulnerability scan (scan helper) | ✅ Covered by 39 Python tests; first scheduled run pending |
 | Frontend E2E | ❌ Not covered (Playwright/Cypress not installed) |
