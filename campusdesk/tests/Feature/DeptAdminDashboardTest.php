@@ -65,7 +65,6 @@ class DeptAdminDashboardTest extends TestCase
     {
         $user = User::factory()->staff($level)->create();
         $profile = $user->staffProfile;
-        $profile->update(['admin_level' => $level]);
         $profile->departments()->attach($department->id, ['is_primary' => $primary]);
         return $user->fresh('staffProfile');
     }
