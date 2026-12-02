@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use RuntimeException;
+use WeakMap;
 
 /**
  * @extends Factory<User>
@@ -24,16 +25,18 @@ class UserFactory extends Factory
     protected static ?string $password;
 
     // -------------------------------------------------------------------------
-    // Transient properties — stashed by state methods, consumed in configure().
-    // State methods never register their own afterCreating() hooks; exactly one
-    // hook exists in configure(). This avoids duplicate-insert races between
-    // competing hooks.
+    // Per-model profile spec — written by state methods in afterMaking() and
+    // consumed by the single afterCreating() hook in configure().
+    //
+    // A WeakMap keyed by the model instance is required because (a) the user has
+    // no database id yet when afterMaking() runs, and (b) bulk creates
+    // (count(n)) must carry one spec per model rather than one shared value on
+    // the factory. Entries are removed when consumed; abandoned entries are
+    // freed when the model is garbage collected.
     // -------------------------------------------------------------------------
 
-    private ?Faculty    $transientFaculty    = null;
-    private ?Department $transientDepartment = null;
-    private ?string     $transientLevel      = null;
-    private ?string     $transientAdminLevel = null;
+    /** @var WeakMap<User, array<string, mixed>>|null */
+    private static ?WeakMap $profileSpecs = null;
 
     // -------------------------------------------------------------------------
     // Default state — role: student, so a StudentProfile is auto-created.
@@ -53,7 +56,7 @@ class UserFactory extends Factory
     }
 
     // -------------------------------------------------------------------------
-    // State methods — only stash parameters, never register hooks
+    // State methods — stash parameters in afterMaking(), never register afterCreating()
     // -------------------------------------------------------------------------
 
     /**
@@ -63,9 +66,12 @@ class UserFactory extends Factory
      */
     public function staff(?string $adminLevel = null): static
     {
-        $this->transientAdminLevel = $adminLevel;
+        return $this->state(fn () => ['role' => 'staff'])
+            ->afterMaking(function (User $user) use ($adminLevel): void {
+                self::$profileSpecs ??= new WeakMap;
 
-        return $this->state(fn () => ['role' => 'staff']);
+                self::$profileSpecs[$user] = ['admin_level' => $adminLevel];
+            });
     }
 
     /**
@@ -76,11 +82,16 @@ class UserFactory extends Factory
         ?Department $department = null,
         ?string     $level      = null,
     ): static {
-        $this->transientFaculty    = $faculty;
-        $this->transientDepartment = $department;
-        $this->transientLevel      = $level;
+        return $this->state(fn () => ['role' => 'student'])
+            ->afterMaking(function (User $user) use ($faculty, $department, $level): void {
+                self::$profileSpecs ??= new WeakMap;
 
-        return $this->state(fn () => ['role' => 'student']);
+                self::$profileSpecs[$user] = [
+                    'faculty'    => $faculty,
+                    'department' => $department,
+                    'level'      => $level,
+                ];
+            });
     }
 
     /**
@@ -99,18 +110,13 @@ class UserFactory extends Factory
 
     public function configure(): static
     {
-        return $this->afterCreating(function (User $user) {
-            if ($user->role === 'staff') {
-                $this->createStaffProfile($user);
-            } elseif ($user->role === 'student') {
-                $this->createStudentProfile($user);
-            }
+        return $this->afterCreating(function (User $user): void {
+            self::$profileSpecs ??= new WeakMap;
 
-            // Reset transient state so this factory instance can be reused cleanly.
-            $this->transientFaculty    = null;
-            $this->transientDepartment = null;
-            $this->transientLevel      = null;
-            $this->transientAdminLevel = null;
+            $spec = self::$profileSpecs[$user] ?? [];
+            unset(self::$profileSpecs[$user]);
+
+            $this->createProfile($user, $spec);
         });
     }
 
@@ -118,29 +124,47 @@ class UserFactory extends Factory
     // Private helpers
     // -------------------------------------------------------------------------
 
-    private function createStaffProfile(User $user): void
+    private function createProfile(User $user, array $spec = []): void
+    {
+        if ($user->role === 'staff') {
+            $this->createStaffProfile($user, $spec['admin_level'] ?? null);
+        } elseif ($user->role === 'student') {
+            $this->createStudentProfile(
+                $user,
+                $spec['faculty'] ?? null,
+                $spec['department'] ?? null,
+                $spec['level'] ?? null,
+            );
+        }
+    }
+
+    private function createStaffProfile(User $user, ?string $adminLevel): void
     {
         StaffProfile::create([
             'user_id'     => $user->id,
             'staff_id'    => $this->generateUniqueStaffId(),
-            'admin_level' => $this->transientAdminLevel, // null = plain staff
+            'admin_level' => $adminLevel, // null = plain staff
         ]);
     }
 
-    private function createStudentProfile(User $user): void
-    {
+    private function createStudentProfile(
+        User $user,
+        ?Faculty $faculty = null,
+        ?Department $department = null,
+        ?string $level = null,
+    ): void {
         // Resolve level
-        $resolvedLevel = $this->transientLevel
+        $resolvedLevel = $level
             ?? fake()->randomElement(['100', '200', '300', '400']);
 
         // Resolve faculty and department.
         // Random-path queries are scoped to type='academic' so they can never land on
         // a records/admin department that has no undergraduate programmes.
-        if ($this->transientDepartment !== null) {
-            $resolvedDepartment = $this->transientDepartment;
+        if ($department !== null) {
+            $resolvedDepartment = $department;
             $resolvedFaculty    = $resolvedDepartment->faculty;
-        } elseif ($this->transientFaculty !== null) {
-            $resolvedFaculty    = $this->transientFaculty;
+        } elseif ($faculty !== null) {
+            $resolvedFaculty    = $faculty;
             // When a specific faculty is provided, select a department that:
             // 1. Belongs to that faculty
             // 2. Is type='academic' (not records/admin)
