@@ -17,8 +17,7 @@ class SuperAdminDashboardTest extends TestCase
 
     private function admin(): User
     {
-        $user = User::factory()->staff()->create();
-        $user->staffProfile->update(['admin_level' => 'super_admin']);
+        $user = User::factory()->staff('super_admin')->create();
         return $user->fresh('staffProfile');
     }
 
@@ -53,8 +52,7 @@ class SuperAdminDashboardTest extends TestCase
     {
         $admin = $this->admin();
         $plain = User::factory()->staff()->create();
-        $departmentAdmin = User::factory()->staff()->create();
-        $departmentAdmin->staffProfile->update(['admin_level' => 'dept_admin']);
+        $departmentAdmin = User::factory()->staff('dept_admin')->create();
         foreach ([$plain, $departmentAdmin] as $user) {
             $this->actingAs($user, 'sanctum')->getJson('/api/admin/stats')->assertForbidden();
             $this->actingAs($user, 'sanctum')->postJson('/api/admin/faculties', ['name' => 'X'])->assertForbidden();

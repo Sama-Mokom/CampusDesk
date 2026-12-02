@@ -103,8 +103,7 @@ trait BuildsPickupScenario
 
     protected function staffIn(Department $department, ?string $adminLevel = null): User
     {
-        $staff = User::factory()->staff()->create();
-        $staff->staffProfile->update(['admin_level' => $adminLevel]);
+        $staff = User::factory()->staff($adminLevel)->create();
         $staff->staffProfile->departments()->attach($department->id, ['is_primary' => true]);
 
         return $staff->fresh();
