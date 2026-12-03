@@ -372,7 +372,7 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - B. Add a separate scheduled workflow that reports into GitHub Issues and never fails on findings.
 - C. Rely on Dependabot alerts and delegate triage to a third-party scanning service.
 
-**Decision:** B — [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml) scans three surfaces daily (the deployed digests, the upstream base tags, and the two lockfiles) and files one deduplicated issue per package per subject. A small standard-library Python helper, [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), owns the decisions, and its suite runs without Docker, AWS, Trivy or network.
+**Decision:** B — [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml) scans three surfaces daily (the deployed digests, the upstream base tags, and the two lockfiles) and files one deduplicated issue per subject, with a table of every package in it. A small standard-library Python helper, [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), owns the decisions, and its suite runs without Docker, AWS, Trivy or network.
 
 **Reasoning:** A conflates two different failure modes. A gate blocks a release because the artifact is unacceptable; a schedule reports because the world moved. Making the schedule red for a finding would either block nothing useful or teach everyone to ignore the run, and the pressure would land on weakening the gate. B keeps the gate exactly as it is, gives a permanent searchable record without a new secret or external service, and its dedupe and auto-close rules keep the open-issue list equal to the current finding set rather than a growing log.
 
@@ -381,7 +381,7 @@ C does not solve the problem that produced the incident. Dependabot's docker eco
 The reconciliation rules are the part most likely to cause noise or lose a finding: stable titles, a fingerprint over the advisory ids and versions, a comment only on change, a close only on a clean scan. That is why they live in a tested module instead of an inline shell block; the alternative is debugging cron-driven issue spam.
 
 **Consequences:**
-- Three new pieces: the workflow, the `security-scan` label it creates on first use, and the helper plus its 39 tests — and the tests run on every pull request as the `security-scan-helper` job in `ci.yml`.
+- Three new pieces: the workflow, the `security-scan` label it creates on first use, and the helper plus its 46 tests — and the tests run on every pull request as the `security-scan-helper` job in `ci.yml`.
 - The job reuses the release-scan OIDC role and therefore needs `ssm:GetParameter` on `/campusdesk/staging/*` and `/campusdesk/releases/*` in addition to ECR pull access.
 - Tier 1 fails loudly when `/campusdesk/staging/last-deployed-sha` or its release manifest is missing. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running.
 - The base-image matrix is derived from the `FROM` lines at run time. Adding a base adds a row; pinning one tag two different ways fails the plan job.
