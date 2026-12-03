@@ -26,10 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import scan  # noqa: E402
 
-NOW = datetime(2026, 11, 29, 3, 17, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 3, 3, 17, tzinfo=timezone.utc)
 DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 SHA = "c" * 40
+
+SUBJECT = "base image nginx:alpine"
 
 
 def trivy_payload(entries):
@@ -87,6 +89,16 @@ def tearDownModule() -> None:
     shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
+def load_packages(entries) -> dict[str, scan.PackageState]:
+    return scan.group_by_package(
+        scan.load_findings(write_json(scratch_dir(), "report.json", trivy_payload(entries)))
+    )
+
+
+LIBXML = ("CVE-2026-1", "libxml2", "2.13.9-r3", "2.13.9-r5", "HIGH")
+BUSYBOX = ("CVE-2026-140044", "busybox", "1.37.0-r31", "1.37.0-r32", "HIGH")
+
+
 class DockerfileMatrixTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = scratch_dir()
@@ -117,6 +129,20 @@ class DockerfileMatrixTests(unittest.TestCase):
         self.assertEqual(images[0]["pinned"], DIGEST_A)
         self.assertEqual(images[1]["pinned"], DIGEST_B)
 
+    def test_marks_every_stage_before_the_last_as_a_build_stage(self) -> None:
+        path = self.write(
+            "Dockerfile",
+            f"""
+            FROM node:26-alpine@{DIGEST_A} AS build
+            FROM nginx:alpine@{DIGEST_B}
+            """,
+        )
+
+        images = scan.dockerfile_images(path)
+
+        self.assertEqual(images[0]["runtime"], False)
+        self.assertEqual(images[1]["runtime"], True)
+
     def test_rejects_a_malformed_digest(self) -> None:
         path = self.write("Dockerfile", "FROM nginx:alpine@sha256:not-a-digest\n")
 
@@ -124,7 +150,9 @@ class DockerfileMatrixTests(unittest.TestCase):
             scan.dockerfile_images(path)
 
     def test_matrix_dedupes_across_dockerfiles(self) -> None:
-        first = self.write("a", f"FROM composer:2@{DIGEST_A}\nFROM php:8.3-apache\n")
+        first = self.write(
+            "a", f"FROM composer:2@{DIGEST_A} AS composer\nFROM php:8.3-apache\n"
+        )
         second = self.write("b", f"FROM php:8.3-apache\nFROM nginx:alpine@{DIGEST_B}\n")
 
         matrix = scan.build_matrix([first, second])
@@ -140,6 +168,8 @@ class DockerfileMatrixTests(unittest.TestCase):
             [row["name"] for row in matrix],
             ["composer-2", "php-8.3-apache", "nginx-alpine"],
         )
+        # composer is a build stage, php and nginx are runtime images.
+        self.assertEqual([row["build_stage"] for row in matrix], [True, False, False])
 
     def test_matrix_rejects_conflicting_pins(self) -> None:
         first = self.write("a", f"FROM nginx:alpine@{DIGEST_A}\n")
@@ -270,21 +300,13 @@ class DriftTests(unittest.TestCase):
 
 class ReportModelTests(unittest.TestCase):
     def test_groups_findings_and_keeps_the_highest_severity(self) -> None:
-        findings = scan.load_findings(
-            write_json(
-                scratch_dir(),
-                "report.json",
-                trivy_payload(
-                    [
-                        ("CVE-1", "libxml2", "2.13.9-r3", "2.13.9-r4, 2.13.9-r5", "HIGH"),
-                        ("CVE-2", "libxml2", "2.13.9-r3", "2.13.9-r4", "CRITICAL"),
-                        ("CVE-3", "openssl", "3.0.1", "", "HIGH"),
-                    ]
-                ),
-            )
+        packages = load_packages(
+            [
+                ("CVE-1", "libxml2", "2.13.9-r3", "2.13.9-r4, 2.13.9-r5", "HIGH"),
+                ("CVE-2", "libxml2", "2.13.9-r3", "2.13.9-r4", "CRITICAL"),
+                ("CVE-3", "openssl", "3.0.1", "", "HIGH"),
+            ]
         )
-
-        packages = scan.group_by_package(findings)
 
         self.assertEqual(sorted(packages), ["libxml2", "openssl"])
         self.assertEqual(packages["libxml2"].highest, "CRITICAL")
@@ -296,59 +318,29 @@ class ReportModelTests(unittest.TestCase):
         )
         self.assertEqual(packages["openssl"].fixed, ())
 
-    def test_fingerprint_is_order_independent(self) -> None:
-        first = scan.group_by_package(
-            scan.load_findings(
-                write_json(
-                    scratch_dir(),
-                    "a.json",
-                    trivy_payload(
-                        [
-                            ("CVE-1", "libxml2", "1", "2", "HIGH"),
-                            ("CVE-2", "libxml2", "1", "2", "HIGH"),
-                        ]
-                    ),
-                )
-            )
-        )["libxml2"]
-        second = scan.group_by_package(
-            scan.load_findings(
-                write_json(
-                    scratch_dir(),
-                    "b.json",
-                    trivy_payload(
-                        [
-                            ("CVE-2", "libxml2", "1", "2", "HIGH"),
-                            ("CVE-1", "libxml2", "1", "2", "HIGH"),
-                        ]
-                    ),
-                )
-            )
-        )["libxml2"]
+    def test_subject_fingerprint_is_order_independent(self) -> None:
+        first = load_packages([LIBXML, ("CVE-2", "busybox", "1", "2", "HIGH")])
+        second = load_packages([("CVE-2", "busybox", "1", "2", "HIGH"), LIBXML])
 
-        self.assertEqual(scan.fingerprint(first), scan.fingerprint(second))
+        self.assertEqual(
+            scan.subject_fingerprint(first), scan.subject_fingerprint(second)
+        )
 
     def test_fingerprint_changes_with_the_installed_version(self) -> None:
-        base = scan.PackageState(
-            package="libxml2",
-            findings=[
-                scan.Finding("CVE-1", "libxml2", "1.0", ("2.0",), "HIGH", "", "")
-            ],
-        )
-        newer = scan.PackageState(
-            package="libxml2",
-            findings=[
-                scan.Finding("CVE-1", "libxml2", "1.1", ("2.0",), "HIGH", "", "")
-            ],
-        )
+        base = {"libxml2": scan.PackageState("libxml2", [scan.Finding("CVE-1", "libxml2", "1.0", ("2.0",), "HIGH", "", "")])}
+        newer = {"libxml2": scan.PackageState("libxml2", [scan.Finding("CVE-1", "libxml2", "1.1", ("2.0",), "HIGH", "", "")])}
 
-        self.assertNotEqual(scan.fingerprint(base), scan.fingerprint(newer))
+        self.assertNotEqual(
+            scan.subject_fingerprint(base), scan.subject_fingerprint(newer)
+        )
 
     def test_state_marker_round_trips(self) -> None:
-        state = {"v": 1, "package": "libxml2", "fingerprint": "abc", "findings": []}
-        body = f"{scan.encode_state(state)}\n\n## body"
+        payload = scan.subject_payload(
+            SUBJECT, "base", load_packages([LIBXML]), {"drift": "current"}
+        )
+        body = f"{scan.encode_state(payload)}\n\n## body"
 
-        self.assertEqual(scan.decode_state(body), state)
+        self.assertEqual(scan.decode_state(body), payload)
 
     def test_untrustworthy_reports_are_rejected(self) -> None:
         directory = scratch_dir()
@@ -364,98 +356,100 @@ class ReportModelTests(unittest.TestCase):
 
 
 class BodyRenderingTests(unittest.TestCase):
-    def state(self, fixed=("2.13.9-r4", "2.13.9-r5"), installed="2.13.9-r3"):
-        return scan.PackageState(
-            package="libxml2",
-            findings=[
-                scan.Finding(
-                    "CVE-2026-1",
-                    "libxml2",
-                    installed,
-                    tuple(fixed),
-                    "HIGH",
-                    "use after free",
-                    "https://example.test/cve-2026-1",
-                )
-            ],
+    def packages(self):
+        return load_packages([LIBXML, BUSYBOX])
+
+    def base_context(self, drift="current", upstream=DIGEST_B):
+        return {
+            "base_image": "nginx:alpine",
+            "dockerfile": "Frontend/Dockerfile",
+            "pinned_digest": DIGEST_A,
+            "upstream_digest": upstream,
+            "drift": drift,
+            "exposure": "Serves static assets and proxies /api.",
+            "run_url": "https://github.com/o/r/actions/runs/1",
+        }
+
+    def body(self, kind="base", context=None) -> str:
+        return scan.render_body(
+            SUBJECT, kind, self.packages(), context or self.base_context(), NOW
         )
 
-    def test_base_body_offers_a_digest_bump_when_the_pin_is_stale(self) -> None:
-        body = scan.render_body(
-            "base image nginx:alpine",
-            self.state(),
-            {
-                "base_image": "nginx:alpine",
-                "dockerfile": "Frontend/Dockerfile",
-                "drift": "stale",
-                "upstream_digest": DIGEST_B,
-                "artifact": "nginx:alpine",
-                "run_url": "https://github.com/o/r/actions/runs/1",
-            },
-            NOW,
-            "base",
-        )
+    def test_one_body_covers_every_package(self) -> None:
+        body = self.body()
 
         self.assertTrue(body.startswith(scan.STATE_PREFIX))
-        self.assertIn("## HIGH vulnerabilities in `libxml2`", body)
-        self.assertIn(f"FROM nginx:alpine@{DIGEST_B}", body)
-        self.assertIn("- Base drift: `stale`", body)
-        self.assertIn("[CVE-2026-1](https://example.test/cve-2026-1)", body)
-        self.assertIn("- Fixed in: `2.13.9-r4`, `2.13.9-r5`", body)
-        self.assertIn("Last run: https://github.com/o/r/actions/runs/1", body)
+        self.assertIn("## 2 HIGH findings across 2 packages in `base image nginx:alpine`", body)
+        self.assertIn("| `libxml2` | HIGH | `2.13.9-r3` | `2.13.9-r5` | 1 |", body)
+        self.assertIn("| `busybox` | HIGH | `1.37.0-r31` | `1.37.0-r32` | 1 |", body)
+        self.assertIn("| `libxml2` | [CVE-2026-1](", body)
+        self.assertIn("<summary>Advisory detail</summary>", body)
+        self.assertIn("- Base drift: `current`", body)
 
-    def test_base_body_falls_back_to_an_explicit_package_pin(self) -> None:
-        body = scan.render_body(
-            "base image nginx:alpine",
-            self.state(),
-            {
-                "base_image": "nginx:alpine",
-                "dockerfile": "Frontend/Dockerfile",
-                "drift": "current",
-                "upstream_digest": DIGEST_B,
-            },
-            NOW,
-            "base",
+    def test_current_pin_offers_a_package_pin_listing_every_fixed_package(self) -> None:
+        body = self.body()
+
+        self.assertIn(
+            'RUN apk add --no-cache "busybox=1.37.0-r32" "libxml2=2.13.9-r5"', body
         )
-
-        self.assertIn('RUN apk add --no-cache "libxml2=2.13.9-r4"', body)
-        self.assertIn("Do **not** run `apk upgrade --no-cache`", body)
         self.assertNotIn(f"FROM nginx:alpine@{DIGEST_B}", body)
+        self.assertIn("Do **not** run `apk upgrade --no-cache`", body)
+
+    def test_stale_pin_offers_the_digest_bump(self) -> None:
+        body = self.body(context=self.base_context(drift="stale"))
+
+        self.assertIn(f"FROM nginx:alpine@{DIGEST_B}", body)
+        self.assertNotIn("RUN apk add --no-cache", body)
 
     def test_lockfile_body_names_the_ecosystem_command(self) -> None:
         npm = scan.render_body(
             "Frontend/package-lock.json",
-            self.state(),
+            "lockfile",
+            self.packages(),
             {"lockfile": "Frontend/package-lock.json", "ecosystem": "npm"},
             NOW,
-            "lockfile",
         )
         composer = scan.render_body(
             "campusdesk/composer.lock",
-            self.state(),
+            "lockfile",
+            self.packages(),
             {"lockfile": "campusdesk/composer.lock", "ecosystem": "composer"},
             NOW,
-            "lockfile",
         )
 
-        self.assertIn("npm install libxml2@2.13.9-r4", npm)
-        self.assertIn("composer update libxml2 --with-all-dependencies", composer)
+        self.assertIn("npm install busybox@1.37.0-r32 libxml2@2.13.9-r5", npm)
+        self.assertIn("composer update busybox libxml2 --with-all-dependencies", composer)
 
-    def test_change_comment_reports_the_delta(self) -> None:
-        previous = scan.package_state_payload(self.state(installed="2.13.9-r2"))
+    def test_change_comment_reports_new_packages_and_versions(self) -> None:
+        previous_packages = load_packages(
+            [("CVE-2026-1", "libxml2", "2.13.9-r2", "2.13.9-r5", "HIGH")]
+        )
+        previous = scan.subject_payload(
+            SUBJECT, "base", previous_packages, self.base_context()
+        )
 
-        comment = scan.render_change_comment(self.state(), previous, NOW)
+        comment = scan.render_change_comment(
+            SUBJECT, self.packages(), previous, NOW
+        )
 
-        self.assertIn("Advisories reported: 1", comment)
-        self.assertIn("- New: none", comment)
-        self.assertIn("Installed version: `2.13.9-r2`", comment)
-        self.assertIn("2.13.9-r3", comment)
+        self.assertIn("- Packages reported: 2 (was 1)", comment)
+        self.assertIn("- New packages: `busybox`", comment)
+        self.assertIn("- `libxml2`: installed `2.13.9-r2` → `2.13.9-r3`", comment)
 
-    def test_change_comment_tolerates_a_body_without_state(self) -> None:
-        comment = scan.render_change_comment(self.state(), None, NOW)
+    def test_clean_comment_is_about_the_subject(self) -> None:
+        comment = scan.render_clean_comment(SUBJECT, NOW)
 
-        self.assertIn("Advisories reported: 1", comment)
-        self.assertIn("New: CVE-2026-1", comment)
+        self.assertIn("No CRITICAL or HIGH findings were reported for this subject", comment)
+
+    def test_build_stage_and_superseded_comments_explain_themselves(self) -> None:
+        build_stage = scan.render_build_stage_comment("base image node:26-alpine", NOW)
+        superseded = scan.render_superseded_comment(
+            SUBJECT, scan.subject_title(SUBJECT, "base"), NOW
+        )
+
+        self.assertIn("is a build stage", build_stage)
+        self.assertIn("run summary only", build_stage)
+        self.assertIn("tracked in one issue", superseded)
 
 
 class FakeGh(scan.GhClient):
@@ -497,54 +491,44 @@ class FakeGh(scan.GhClient):
 
 
 class ReconciliationTests(unittest.TestCase):
-    subject = "base image nginx:alpine"
-
-    def packages(self, installed="2.13.9-r3"):
-        return scan.group_by_package(
-            scan.load_findings(
-                write_json(
-                    scratch_dir(),
-                    "report.json",
-                    trivy_payload(
-                        [("CVE-1", "libxml2", installed, "2.13.9-r5", "HIGH")]
-                    ),
-                )
-            )
-        )
-
-    def context(self):
+    def context(self, drift="stale"):
         return {
             "label": "security-scan",
             "base_image": "nginx:alpine",
             "dockerfile": "Frontend/Dockerfile",
-            "drift": "stale",
+            "drift": drift,
             "upstream_digest": DIGEST_B,
         }
 
-    def test_first_run_creates_one_issue_per_package(self) -> None:
+    def legacy_title(self, package: str) -> str:
+        return f"[security] {package} in {SUBJECT}"
+
+    def test_first_run_creates_one_issue_for_the_subject(self) -> None:
         client = FakeGh()
 
         outcomes = scan.reconcile(
-            client, self.subject, "base", self.packages(), self.context(), NOW, True
+            client, SUBJECT, "base", load_packages([LIBXML, BUSYBOX]), self.context(), NOW, True
         )
 
         self.assertEqual([outcome.action for outcome in outcomes], ["created"])
         self.assertEqual(len(client.created), 1)
         self.assertEqual(
-            client.created[0]["title"], "[security] libxml2 in base image nginx:alpine"
+            client.created[0]["title"],
+            "[security] container findings in base image nginx:alpine",
         )
         self.assertEqual(client.created[0]["label"], "security-scan")
-        self.assertIn("CVE-1", client.created[0]["body"])
+        self.assertIn("`libxml2`", client.created[0]["body"])
+        self.assertIn("`busybox`", client.created[0]["body"])
 
     def test_second_run_with_the_same_findings_is_a_no_op(self) -> None:
         first = FakeGh()
         scan.reconcile(
-            first, self.subject, "base", self.packages(), self.context(), NOW, True
+            first, SUBJECT, "base", load_packages([LIBXML, BUSYBOX]), self.context(), NOW, True
         )
 
         second = FakeGh(first.issues)
         outcomes = scan.reconcile(
-            second, self.subject, "base", self.packages(), self.context(), NOW, True
+            second, SUBJECT, "base", load_packages([LIBXML, BUSYBOX]), self.context(), NOW, True
         )
 
         self.assertEqual([outcome.action for outcome in outcomes], ["unchanged"])
@@ -555,18 +539,18 @@ class ReconciliationTests(unittest.TestCase):
     def test_context_only_change_refreshes_the_body_without_a_comment(self) -> None:
         first = FakeGh()
         scan.reconcile(
-            first, self.subject, "base", self.packages(), self.context(), NOW, True
+            first, SUBJECT, "base", load_packages([LIBXML]), self.context(), NOW, True
         )
 
-        moved = {
-            **self.context(),
-            "drift": "current",
-            "pinned_digest": DIGEST_B,
-            "upstream_digest": DIGEST_B,
-        }
         second = FakeGh(first.issues)
         outcomes = scan.reconcile(
-            second, self.subject, "base", self.packages(), moved, NOW, True
+            second,
+            SUBJECT,
+            "base",
+            load_packages([LIBXML]),
+            self.context(drift="current"),
+            NOW,
+            True,
         )
 
         self.assertEqual([outcome.action for outcome in outcomes], ["refreshed"])
@@ -574,87 +558,110 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(len(second.edits), 1)
         self.assertIn("Base drift: `current`", second.edits[0]["body"])
 
-    def test_state_without_a_context_hash_is_refreshed(self) -> None:
-        """Bodies written before the context hash existed get rewritten."""
-
-        state = self.packages()["libxml2"]
-        legacy_body = (
-            scan.encode_state(scan.package_state_payload(state)) + "\n\nold body"
+    def test_changed_findings_comment_and_refresh_the_body(self) -> None:
+        first = FakeGh()
+        scan.reconcile(
+            first, SUBJECT, "base", load_packages([LIBXML]), self.context(), NOW, True
         )
+
+        second = FakeGh(first.issues)
+        outcomes = scan.reconcile(
+            second,
+            SUBJECT,
+            "base",
+            load_packages([LIBXML, BUSYBOX]),
+            self.context(),
+            NOW,
+            True,
+        )
+
+        self.assertEqual([outcome.action for outcome in outcomes], ["updated"])
+        self.assertEqual(len(second.comments), 1)
+        self.assertIn("New packages: `busybox`", second.comments[0]["body"])
+        self.assertEqual(len(second.edits), 1)
+        self.assertIn("`busybox`", second.edits[0]["body"])
+
+    def test_state_without_a_context_hash_is_refreshed(self) -> None:
+        packages = load_packages([LIBXML])
+        payload = scan.subject_payload(SUBJECT, "base", packages, self.context())
+        payload.pop("context")
+        legacy_body = scan.encode_state(payload) + "\n\nold body"
         client = FakeGh(
             [
                 {
                     "number": 7,
-                    "title": f"[security] libxml2 in {self.subject}",
+                    "title": scan.subject_title(SUBJECT, "base"),
                     "body": legacy_body,
                     "url": "",
                 }
             ]
         )
 
-        outcomes = scan.reconcile(
-            client, self.subject, "base", self.packages(), self.context(), NOW, True
-        )
+        outcomes = scan.reconcile(client, SUBJECT, "base", packages, self.context(), NOW, True)
 
         self.assertEqual([outcome.action for outcome in outcomes], ["refreshed"])
         self.assertEqual(client.comments, [])
         self.assertEqual(len(client.edits), 1)
 
-    def test_changed_findings_comment_and_refresh_the_body(self) -> None:
-        first = FakeGh()
-        scan.reconcile(
-            first, self.subject, "base", self.packages("2.13.9-r2"), self.context(), NOW, True
-        )
-
-        second = FakeGh(first.issues)
-        outcomes = scan.reconcile(
-            second, self.subject, "base", self.packages("2.13.9-r3"), self.context(), NOW, True
-        )
-
-        self.assertEqual([outcome.action for outcome in outcomes], ["updated"])
-        self.assertEqual(len(second.comments), 1)
-        self.assertIn("Installed version", second.comments[0]["body"])
-        self.assertEqual(len(second.edits), 1)
-        self.assertIn("2.13.9-r3", second.edits[0]["body"])
-
-    def test_clean_scan_closes_only_this_subject(self) -> None:
+    def test_clean_scan_closes_the_subject_issue(self) -> None:
         client = FakeGh(
             [
                 {
                     "number": 7,
-                    "title": f"[security] libxml2 in {self.subject}",
+                    "title": scan.subject_title(SUBJECT, "base"),
                     "body": "old",
                     "url": "",
                 },
                 {
                     "number": 8,
-                    "title": "[security] libxml2 in campusdesk/frontend",
+                    "title": "[security] container findings in campusdesk/frontend",
                     "body": "other subject",
+                    "url": "",
+                },
+            ]
+        )
+
+        outcomes = scan.reconcile(client, SUBJECT, "base", {}, self.context(), NOW, True)
+
+        self.assertEqual([outcome.action for outcome in outcomes], ["closed"])
+        self.assertEqual([entry["number"] for entry in client.closed], [7])
+        self.assertIn("No CRITICAL or HIGH findings", client.closed[0]["body"])
+
+    def test_per_package_issues_are_retired_when_the_subject_issue_is_created(self) -> None:
+        client = FakeGh(
+            [
+                {
+                    "number": 7,
+                    "title": self.legacy_title("libxml2"),
+                    "body": "old",
                     "url": "",
                 },
                 {
                     "number": 9,
-                    "title": f"[security] openssl in {self.subject}",
-                    "body": "package that no longer appears",
+                    "title": self.legacy_title("busybox"),
+                    "body": "old",
                     "url": "",
                 },
             ]
         )
 
         outcomes = scan.reconcile(
-            client, self.subject, "base", {}, self.context(), NOW, True
+            client, SUBJECT, "base", load_packages([LIBXML, BUSYBOX]), self.context(), NOW, True
         )
 
-        self.assertEqual([outcome.action for outcome in outcomes], ["closed", "closed"])
+        self.assertEqual(
+            [outcome.action for outcome in outcomes], ["created", "retired", "retired"]
+        )
+        self.assertEqual(len(client.created), 1)
         self.assertEqual([entry["number"] for entry in client.closed], [7, 9])
-        self.assertIn("No CRITICAL or HIGH findings", client.closed[0]["body"])
+        self.assertIn("tracked in one issue", client.closed[0]["body"])
 
-    def test_reporting_disabled_lists_but_never_mutates(self) -> None:
+    def test_build_stage_subject_is_not_filed_and_retires_its_issues(self) -> None:
         client = FakeGh(
             [
                 {
                     "number": 7,
-                    "title": f"[security] libxml2 in {self.subject}",
+                    "title": "[security] tar in base image node:26-alpine",
                     "body": "old",
                     "url": "",
                 }
@@ -662,7 +669,56 @@ class ReconciliationTests(unittest.TestCase):
         )
 
         outcomes = scan.reconcile(
-            client, self.subject, "base", self.packages(), self.context(), NOW, False
+            client,
+            "base image node:26-alpine",
+            "base",
+            load_packages([BUSYBOX]),
+            self.context(),
+            NOW,
+            True,
+            build_stage=True,
+        )
+
+        self.assertEqual(
+            [outcome.action for outcome in outcomes],
+            ["not filed (build stage)", "retired"],
+        )
+        self.assertEqual(client.created, [])
+        self.assertEqual([entry["number"] for entry in client.closed], [7])
+        self.assertIn("build stage", client.closed[0]["body"])
+
+    def test_build_stage_never_files_even_when_clean(self) -> None:
+        client = FakeGh()
+
+        outcomes = scan.reconcile(
+            client,
+            "base image composer:2",
+            "base",
+            {},
+            self.context(),
+            NOW,
+            True,
+            build_stage=True,
+        )
+
+        self.assertEqual([outcome.action for outcome in outcomes], ["not filed (build stage)"])
+        self.assertEqual(client.created, [])
+        self.assertEqual(client.closed, [])
+
+    def test_reporting_disabled_lists_but_never_mutates(self) -> None:
+        client = FakeGh(
+            [
+                {
+                    "number": 7,
+                    "title": scan.subject_title(SUBJECT, "base"),
+                    "body": "old",
+                    "url": "",
+                }
+            ]
+        )
+
+        outcomes = scan.reconcile(
+            client, SUBJECT, "base", load_packages([LIBXML]), self.context(), NOW, False
         )
 
         self.assertEqual([outcome.action for outcome in outcomes], ["would update"])
@@ -686,7 +742,7 @@ class GhClientTests(unittest.TestCase):
                 [
                     {
                         "number": 3,
-                        "title": "[security] libxml2 in base image nginx:alpine",
+                        "title": "[security] container findings in base image nginx:alpine",
                         "body": "old",
                         "url": "",
                     }
@@ -786,7 +842,7 @@ class ReportCommandTests(unittest.TestCase):
         self.report = write_json(
             self.directory,
             "trivy.json",
-            trivy_payload([("CVE-1", "libxml2", "2.13.9-r3", "2.13.9-r5", "HIGH")]),
+            trivy_payload([LIBXML, BUSYBOX]),
         )
         self.context = write_json(
             self.directory,
@@ -805,7 +861,7 @@ class ReportCommandTests(unittest.TestCase):
             [
                 "report",
                 "--subject",
-                "base image nginx:alpine",
+                SUBJECT,
                 "--kind",
                 "base",
                 "--input",
@@ -827,9 +883,10 @@ class ReportCommandTests(unittest.TestCase):
         with open(self.summary, encoding="utf-8") as handle:
             summary = handle.read()
 
-        self.assertIn("Security scan", summary)
-        self.assertIn("`base image nginx:alpine`", summary)
+        self.assertIn("Security scan — `base image nginx:alpine`", summary)
         self.assertIn("| `libxml2` | HIGH |", summary)
+        self.assertIn("| `busybox` | HIGH |", summary)
+        self.assertIn("Issue: created", summary)
 
     def test_no_report_issues_marks_the_summary(self) -> None:
         exit_code = self.invoke("--dry-run", "--no-report-issues")
@@ -840,6 +897,16 @@ class ReportCommandTests(unittest.TestCase):
 
         self.assertIn("report_issues=false", summary)
         self.assertIn("would create", summary)
+
+    def test_build_stage_reports_in_the_summary_only(self) -> None:
+        exit_code = self.invoke("--dry-run", "--build-stage")
+
+        self.assertEqual(exit_code, 0)
+        with open(self.summary, encoding="utf-8") as handle:
+            summary = handle.read()
+
+        self.assertIn("Build stage: reported here only", summary)
+        self.assertIn("not filed (build stage)", summary)
 
     def test_untrustworthy_input_fails_the_run(self) -> None:
         with open(self.report, "w", encoding="utf-8") as handle:

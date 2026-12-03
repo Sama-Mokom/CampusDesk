@@ -54,7 +54,7 @@ the row says otherwise.
 | Task | State |
 |---|---|
 | T1 — scan helper: matrix, drift, resolve, report | ✅ Done |
-| T2 — unit suite for the helper | ✅ Done (39 tests) |
+| T2 — unit suite for the helper | ✅ Done (46 tests) |
 | T3 — `security-scan.yml` with the three tiers | ✅ Done |
 | T4 — issue lifecycle: create, dedupe, comment, close | ✅ Done |
 | T5 — documentation (SECURITY, ADR, CI-CD, TESTING) | ✅ Done |
@@ -87,7 +87,7 @@ issue: parsing, resolution, drift, fingerprints, rendering, reconciliation and
 the `gh` argument paths.
 
 **Acceptance criteria:**
-- [x] 39 tests, no network, Docker, AWS or `gh` required
+- [x] 46 tests, no network, Docker, AWS or `gh` required
 - [x] The stub `gh` process proves `issue create --body-file` and `issue close --comment` are well-formed
 - [x] Second run with the same findings performs no comment, edit or create
 - [x] A clean scan closes only the packages of that subject
@@ -113,7 +113,7 @@ manifest → digests), `published-images` (matrix over the deployed digests),
 - [x] `severity: CRITICAL,HIGH`, `ignore-unfixed` derived from `include_unfixed`, `vuln-type` and `scanners` matching the release gate
 - [x] `exit-code: '0'`; a missing deployment record or an unparsable report fails the job
 - [x] Every job writes a findings table to the run summary and keeps its Trivy JSON as an artifact
-- [x] Build-stage images are scanned, and their exposure note says they are not shipped
+- [x] Build-stage images are scanned, and their findings are reported in the run summary only — never as issues
 - [x] No AWS account identifier appears in an issue body
 
 **Verification:** YAML structure + `bash -n` on every `run:` block (T6).
@@ -122,14 +122,19 @@ manifest → digests), `published-images` (matrix over the deployed digests),
 
 ### T4 — Issue lifecycle
 
-**Description:** The rules from the design, implemented in `reconcile()`: stable
-title, label, hidden state marker, comment on change, close on clean.
+**Description:** The rules from the design, implemented in `reconcile()`: one
+issue per subject with a package table, stable title, label, hidden state
+marker, comment on finding changes, silent body refresh on context changes,
+close on clean.
 
 **Acceptance criteria:**
 - [x] Issues carry the `security-scan` label, created with `gh label create --force`
+- [x] One issue per subject (`container findings in …` / `dependency findings in …`), with every package in one table
 - [x] Same fingerprint and context → no API call beyond `issue list`; a context-only change rewrites the body without a comment
 - [x] Changed fingerprint → one delta comment plus a refreshed body
-- [x] Package absent from the subject's scan → one comment and a close
+- [x] Subject clean in a later scan → one comment and a close
+- [x] A per-package issue from the earlier model is retired with a note pointing at the subject issue
+- [x] Build-stage subjects never file an issue, and any issue they had is retired
 - [x] An issue for another subject is never touched, even when titles share a suffix
 - [x] A body without a state marker (hand-edited, or filed by an older version) is rewritten rather than mis-diffed
 
@@ -149,7 +154,7 @@ title, label, hidden state marker, comment on change, close on clean.
 
 **Acceptance criteria:**
 - [x] `matrix` produces exactly the four `FROM` images from both Dockerfiles
-- [x] 39 unit tests pass under both Python 3.12 and 3.14
+- [x] 46 unit tests pass under both Python 3.12 and 3.14
 - [x] All eight `run:` blocks pass `bash -n`
 - [x] No tabs, trailing whitespace or duplicated top-level keys in the workflow
 
@@ -171,7 +176,7 @@ title, label, hidden state marker, comment on change, close on clean.
 
 Local, 29 November 2026:
 
-- `python -m unittest discover -s .github/scripts/security_scan/tests` → 39 tests, OK under Python 3.12 (the runner's version) and 3.14 (the local one).
+- `python -m unittest discover -s .github/scripts/security_scan/tests` → 46 tests, OK under Python 3.12 (the runner's version) and 3.14 (the local one).
 - `python .github/scripts/security_scan/scan.py matrix --dockerfile campusdesk/Dockerfile --dockerfile Frontend/Dockerfile` → `composer:2`, `php:8.3-apache`, `node:26-alpine`, `nginx:alpine`, each with its pinned digest and source Dockerfile.
 - Every `run:` block in the workflow passed `bash -n`; the file has no tabs, trailing whitespace or duplicated top-level keys.
 - `ci.yml` gained the `security-scan-helper` job, so the suite is a pull-request gate rather than a local convention.
@@ -250,3 +255,47 @@ container half of them:
 The base-image issues remain open by design: they track the upstream tag, not
 our pin, and close when nginx, composer and the php image republish against
 fixed packages.
+
+## Revision: issue noise and pre-merge scanning (3 December 2026)
+
+An Alpine advisory batch on 1–2 December (`busybox` CVE-2026-140044 and two
+OpenSSL CVEs, all fixed) exposed two weaknesses in the first design. The
+scheduled scan filed 24 issues — three CVEs across five packages in four
+Alpine-based images — and the release gate failed on the published frontend
+image, because `nginx:alpine` was still on its 25 November digest eight days
+after Alpine shipped the fixes. The backend image was clean.
+
+Four changes followed:
+
+1. **Pin the fixes when upstream lags.** `Frontend/Dockerfile` now pins
+   `busybox`, `busybox-binsh` and `ssl_client` at `1.37.0-r32` and
+   `libcrypto3`/`libssl3` at `3.5.10-r0`, alongside the existing `libxml2`
+   pin. The release gate passes again, and the `campusdesk/frontend` subject
+   closes on the next scan after a release carries the pins.
+2. **Build stages are summary-only.** `scan.py` derives build-stage vs runtime
+   from the Dockerfile stage order (the last external `FROM` is the runtime).
+   `node:26-alpine` and `composer:2` are still scanned, but their findings are
+   reported in the run summary only and any issue they had is retired with a
+   note. Retention of a finding there is not lost: the summary shows it every
+   run.
+3. **One issue per subject.** The reporter now files
+   `[security] container findings in …` or `[security] dependency findings
+   in …` with every package in one table and one advisory-detail table. The
+   state marker is v2 and carries a subject-wide fingerprint; per-package
+   issues from the first model are retired with a note. An Alpine wave is now
+   two or three issues instead of twenty.
+4. **Scan the PR build.** `validate-images` passes `scan: true` to the
+   reusable build workflow, so the images a pull request builds are scanned
+   with the same Trivy flags before merge. The failure that blocked the
+   release now surfaces on the pull request that introduces it.
+
+The scheduled run also raises a `::warning::` annotation for every stale base,
+so drift is visible without opening the summary, and `SECURITY.md` records the
+base-refresh cadence: take the Dependabot digest bump when it appears, pin the
+packages when the tag has not moved.
+
+Verification: 46 helper tests pass under Python 3.12 and 3.14, every `run:`
+block passes `bash -n`, and the workflow files carry no tabs or trailing
+whitespace. The first run after this revision is expected to retire the
+per-package issues, create three subject issues, and leave the two build-stage
+subjects in the summary alone.

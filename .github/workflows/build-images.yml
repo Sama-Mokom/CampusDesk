@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      scan:
+        description: Scan the built images with Trivy and fail on CRITICAL/HIGH findings
+        required: false
+        type: boolean
+        default: false
     outputs:
       backend_digest:
         description: Digest of the published backend image
@@ -194,6 +199,29 @@ jobs:
           fi
 
           echo "Backend smoke test passed."
+
+      - name: Scan the built image
+        if: ${{ inputs.scan }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.tag }}
+          scan-type: image
+          format: table
+          output: trivy-backend-pr.txt
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          scanners: vuln
+
+      - name: Upload the scan report
+        if: ${{ always() && inputs.scan }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-scan-backend
+          path: trivy-backend-pr.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Compute backend application file hashes
         if: ${{ inputs.file_hash_label != '' }}
@@ -438,6 +466,29 @@ jobs:
           fi
 
           echo "Frontend smoke test passed."
+
+      - name: Scan the built image
+        if: ${{ inputs.scan }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.tag }}
+          scan-type: image
+          format: table
+          output: trivy-frontend-pr.txt
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          scanners: vuln
+
+      - name: Upload the scan report
+        if: ${{ always() && inputs.scan }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-scan-frontend
+          path: trivy-frontend-pr.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Compute frontend application file hashes
         if: ${{ inputs.file_hash_label != '' }}

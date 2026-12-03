@@ -133,7 +133,7 @@ PHPUnit regression tests in `SequentialRoutingPreservationTest` lock this behavi
 
 10. **Staging remains private and single-hosted** — access is still through an SSH tunnel and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
 
-11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the base tag `nginx:alpine` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. The tag is already at its newest digest, so no digest bump could fix it; `Frontend/Dockerfile` pins `libxml2=2.13.9-r5` in the runtime stage instead. Release `6de2f36` carried the pin, the release gate passed, and the scan closed the `campusdesk/frontend` issue once that release became the deployed digest. `[security] libxml2 in base image nginx:alpine` stays open by design: it tracks the upstream tag, which still ships the vulnerable package, and closes when nginx republishes against the fixed Alpine revision.
+11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the base tag `nginx:alpine` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. The tag is already at its newest digest, so no digest bump could fix it; `Frontend/Dockerfile` pins `libxml2=2.13.9-r5` in the runtime stage instead. Release `6de2f36` carried the pin, the release gate passed, and the scan closed the `campusdesk/frontend` issue once that release became the deployed digest. `[security] container findings in base image nginx:alpine` stays open by design: it tracks the upstream tag, which still ships the vulnerable package, and closes when nginx republishes against the fixed Alpine revision.
 
 ## Staging Credential Remediation
 
@@ -160,7 +160,7 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 ## Container and Dependency Vulnerability Scanning
 
-**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (39 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
+**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (46 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
 
 ### Why a schedule exists alongside the release gate
 
@@ -184,15 +184,15 @@ Tier 2 is the one that would have surfaced the `libxml2` findings before a featu
 
 | Job | Matrix | What it scans | Issue subject |
 |---|---|---|---|
-| `plan` | — | derives the base matrix from both Dockerfiles; resolves the run's options | — |
-| `base-images` | one row per `FROM` image | the upstream tag | `base image {tag}` |
+| `plan` | — | derives the base matrix from both Dockerfiles, marking build stages; resolves the run's options | — |
+| `base-images` | one row per `FROM` image | the upstream tag | runtime rows report issues; build-stage rows are summary-only |
 | `resolve-release` | — | reads `/campusdesk/staging/last-deployed-sha` and its release manifest | — |
 | `published-images` | backend, frontend | each deployed digest | `campusdesk/backend`, `campusdesk/frontend` |
 | `lockfiles` | npm, Composer | `Frontend/`, `campusdesk/` | `Frontend/package-lock.json`, `campusdesk/composer.lock` |
 
-The base matrix is **derived from the Dockerfiles at run time**, not duplicated in the workflow: adding a `FROM` line adds a scan row, and two different pins for one tag fail the `plan` job instead of being silently scanned once. Build-stage images are included deliberately — `node:26-alpine` and `composer:2` only run at build time, but a compromise there still produces the published artifact.
+The base matrix is **derived from the Dockerfiles at run time**, not duplicated in the workflow: adding a `FROM` line adds a scan row, and two different pins for one tag fail the `plan` job instead of being silently scanned once. Build-stage images are included deliberately — `node:26-alpine` and `composer:2` only run at build time, but a compromise there still produces the published artifact — so they are scanned and reported in the run summary, and a finding there never opens an issue. The last external `FROM` in each Dockerfile is the runtime stage; everything before it is a build stage.
 
-Tier 2 scans the **tag**, not the pinned digest, because that is the question it exists to answer: what would bumping the base give you? The pinned digest that actually runs is tier 1's job. The scan also records whether the pin has moved upstream (`stale`), is still current, is unpinned, or could not be resolved (`unknown`), and that state decides which remediation the issue recommends.
+Tier 2 scans the **tag**, not the pinned digest, because that is the question it exists to answer: what would bumping the base give you? The pinned digest that actually runs is tier 1's job. The scan also records whether the pin has moved upstream (`stale`), is still current, is unpinned, or could not be resolved (`unknown`), and that state decides which remediation the issue recommends. A `stale` base also raises a warning annotation in the run, so a base that has moved is visible without opening the summary.
 
 Tier 1 scans the digest recorded by the last successful deployment. Images are tagged by commit SHA, so "newest in ECR" is only approximately what is running; if the deployment record or its release manifest is missing, the job fails instead of guessing.
 
@@ -207,6 +207,7 @@ The `resolve-release` output carries repository, digest and release only — nev
 - `concurrency: security-scan` with `cancel-in-progress: false`: a second run queues instead of aborting a scan midway.
 - `severity: CRITICAL,HIGH`, `vuln-type: os,library`, `scanners: vuln` — matching the release gate, so both surfaces agree on what counts as actionable.
 - Findings never fail a run (`exit-code: '0'`). A red run means the scan itself could not run: an unreachable tag, a missing deployment record, a failed `gh` call. That deserves a different reaction from a vulnerability.
+- Pull requests scan the images they build: `validate-images` passes `scan: true` to the reusable build, so a base-image finding fails the pull request instead of the `development` push that follows the merge. That step blocks on purpose — it is the release gate moved earlier, where the fix can still be reviewed before landing.
 - Each job writes its findings table to the run summary before it touches GitHub, so a run without issue reporting is still a readable report.
 - The raw Trivy JSON is kept as a `security-scan-*` artifact for 30 days.
 
@@ -215,17 +216,20 @@ The `resolve-release` output carries repository, digest and release only — nev
 **GitHub Issues is the alert channel.** `issues: write`, no external service, no secret, a permanent searchable record.
 
 - Issues carry the `security-scan` label, created on first use.
-- One issue per **package within a subject**, with a stable title:
-  - `[security] libxml2 in campusdesk/frontend`
-  - `[security] libxml2 in base image nginx:alpine`
-  - `[security] axios in Frontend/package-lock.json`
-- Each body carries a hidden state marker: a fingerprint over the advisory ids, the installed version, the fixed versions and the severities. The next scan compares it:
+- One issue per **subject** — an image digest, a base tag, or a lockfile — with a table of every package in it and a stable title:
+  - `[security] container findings in campusdesk/frontend`
+  - `[security] container findings in base image nginx:alpine`
+  - `[security] dependency findings in Frontend/package-lock.json`
+- Build-stage subjects (`node:26-alpine`, `composer:2`) never open an issue: their findings are in the run summary only, and any issue they already had is retired with a note. Only artifacts that run belong in the alert queue.
+- The subject-level model replaced per-package issues on 3 December 2026: one Alpine advisory wave touches five packages across four images, which per-package issues turned into twenty notifications for three CVEs.
+- Each body carries a hidden state marker: a subject-wide fingerprint over every advisory id, installed version, fixed version and severity, plus a hash of the context the body states. The next scan compares them:
   - title absent → create the issue;
-  - fingerprint unchanged → do nothing, not even a comment;
-  - fingerprint unchanged but a fact the body states moved (pinned digest, upstream digest, base drift) → the body is rewritten silently, with no comment, so the issue describes the current state;
-  - fingerprint changed → one comment describing the delta (new and withdrawn advisories, version and severity changes) and a refreshed body;
-  - package absent from a later scan of the same subject → one comment and an automatic close.
-- The body names the artifact or lockfile, the image digest or release, the installed and fixed versions, the advisory table, the remediation path, an exposure note, and the run that found it.
+  - both unchanged → do nothing, not even a comment;
+  - fingerprint unchanged but the context moved (pinned digest, upstream digest, base drift) → the body is rewritten silently, with no comment, so the issue describes the current state;
+  - fingerprint changed → one comment describing the delta (packages added or gone, advisories added or resolved, version and severity changes) and a refreshed body;
+  - subject clean in a later scan → one comment and an automatic close.
+- A per-package issue from the previous model is retired with a note pointing at its subject's issue.
+- The body names the artifact or lockfile, the image digest or release, a package table, an advisory detail table, the remediation path, an exposure note, and the run that found it.
 - A missing or unparsable Trivy report fails the run and closes nothing: a half-finished scan must never look clean.
 - Other channels — chat webhooks, SNS, email — remain deliberately unwired. They can be added later behind the same scan without changing what is scanned.
 
@@ -239,6 +243,8 @@ Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly t
 `apk upgrade --no-cache` is not the preferred remedy: it makes the image content depend on when it was built, which is precisely what the digest pins exist to prevent, and `verify-reproducibility` (two builds of the same commit) would not catch the drift.
 
 Dependabot tracks the docker, Composer and npm ecosystems for this repository, so a tier 2 digest or tier 3 lockfile finding usually arrives as a weekly pull request, and taking it is the same change. Only the tier 1 sequence — publish, then deploy — stays manual.
+
+Keeping the bases moving is part of the process, not an afterthought. When a scan reports `Base drift: stale`, the digest bump is the fix. When the tag has not moved for weeks — `nginx:alpine` stayed on its 25 November digest for eight days while Alpine published `busybox` and OpenSSL fixes — the explicit package pin is the only lever, and it is removed once the base republishes. The issue states which case applies, and the run raises a warning annotation for every stale base so it is visible without reading the summary.
 
 ### Dependency update policy
 

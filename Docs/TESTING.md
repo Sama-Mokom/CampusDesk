@@ -9,7 +9,7 @@ Automated tests cover authentication, account disablement and credential remedia
 Current test suite baseline:
 - `php artisan test`: **224 tests passed (1146 assertions)**.
 - `npm test`: **28 test files passed (230 tests passed)** after the pickup receipt feature. The 18 November baseline was 25 files / 209 tests, and 21 October was 18 files / 155 tests.
-- `python -m unittest discover -s .github/scripts/security_scan/tests`: **39 tests passed** (security scan helper, 1 December).
+- `python -m unittest discover -s .github/scripts/security_scan/tests`: **46 tests passed** (security scan helper, 3 December).
 - `npm run lint` (`eslint .`): **Passed** (0 errors, 0 warnings).
 - `npm run typecheck` (`vue-tsc --noEmit`): **Passed** (0 errors).
 - `npm run build` (`vite build`): last verified 18 November 2026; not rerun for the pickup feature.
@@ -211,12 +211,12 @@ python -m unittest discover -s .github/scripts/security_scan/tests -v
 
 | Suite | Covers |
 |---|---|
-| `DockerfileMatrixTests` | `FROM` parsing, build stages, `scratch`, digest validation, cross-Dockerfile deduplication, conflicting pins |
+| `DockerfileMatrixTests` | `FROM` parsing, build-stage vs runtime detection, `scratch`, digest validation, cross-Dockerfile deduplication, conflicting pins |
 | `ReleaseResolutionTests` | release-manifest validation, the two targets, and the rule that no registry host escapes into the matrix |
 | `DriftTests` | `current`, `stale`, `unknown`, `unpinned`, and the `GITHUB_OUTPUT` contract |
 | `ReportModelTests` | Trivy JSON validation, grouping, severity ordering, fingerprint stability, state-marker round trip |
-| `BodyRenderingTests` | issue bodies per surface and the change-comment delta |
-| `ReconciliationTests` | create / unchanged / update / close rules, and `report_issues=false` |
+| `BodyRenderingTests` | one subject body with every package, remediation per kind, and the change-comment delta |
+| `ReconciliationTests` | create / unchanged / refresh / update / close rules, per-package retirement, build-stage subjects, and `report_issues=false` |
 | `GhClientTests` | the real `gh` argument paths against a stub process |
 | `ReportCommandTests` | the CLI end to end, including refusal to close on an untrustworthy report |
 
@@ -257,5 +257,5 @@ job from the application suites.
 | In-app notification system | ✅ Covered by backend controller tests and `NotificationBell.spec.ts` |
 | Real-time push & WebSocket delivery | ✅ Covered by 9 backend feature tests and 4 frontend unit/integration test suites |
 | Admin endpoints & audit records | ✅ Covered across reference CRUD, user management, and administrative actions |
-| Scheduled vulnerability scan (scan helper) | ✅ Covered by 39 Python tests; first scheduled run pending |
+| Scheduled vulnerability scan (scan helper) | ✅ Covered by 46 Python tests |
 | Frontend E2E | ❌ Not covered (Playwright/Cypress not installed) |
