@@ -95,14 +95,16 @@ def parse_image_reference(reference: str) -> tuple[str, str | None]:
     return tag, (digest or None)
 
 
-def dockerfile_images(path: str) -> list[dict[str, str | None]]:
+def dockerfile_images(path: str) -> list[dict[str, str | bool | None]]:
     """Return the external base images declared by one Dockerfile.
 
     Build-stage aliases (``FROM build``) are skipped: a reference without a tag
-    or a registry path is a previous stage, not something to pull.
+    or a registry path is a previous stage, not something to pull. The last
+    external image in the file is the stage that becomes the image; every
+    earlier one is a build stage whose packages never reach the artifact.
     """
 
-    images: list[dict[str, str | None]] = []
+    images: list[dict[str, str | bool | None]] = []
 
     with open(path, encoding="utf-8") as handle:
         for line in handle:
@@ -132,19 +134,27 @@ def dockerfile_images(path: str) -> list[dict[str, str | None]]:
 
             images.append({"tag": tag, "pinned": digest, "source": path})
 
+    for image in images:
+        image["runtime"] = False
+
+    if images:
+        images[-1]["runtime"] = True
+
     return images
 
 
-def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | None]]:
+def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | bool | None]]:
     """Merge every Dockerfile into the base-image scan matrix.
 
     The matrix deliberately includes build-stage images: a compromised
-    ``node`` or ``composer`` image still produces the published artifact. One
-    row per tag; the same tag pinned two different ways is an error, because it
-    means the repository no longer has one answer for what that base is.
+    ``node`` or ``composer`` image still produces the published artifact, so it
+    is worth scanning. It is not worth an issue, though, which is why each row
+    records whether it is a build stage. One row per tag; the same tag pinned
+    two different ways is an error, because it means the repository no longer
+    has one answer for what that base is.
     """
 
-    seen: dict[str, dict[str, str | None]] = {}
+    seen: dict[str, dict[str, str | bool | None]] = {}
 
     for path in dockerfiles:
         for image in dockerfile_images(path):
@@ -163,6 +173,11 @@ def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | None]]:
                     f"({pinned or 'a tag'}). Use one digest."
                 )
 
+            # The same tag can be a build stage in one file and the runtime in
+            # another; runtime wins, because that is the stricter report.
+            if image.get("runtime"):
+                existing["runtime"] = True
+
     matrix = []
     for tag, image in seen.items():
         matrix.append(
@@ -174,6 +189,7 @@ def build_matrix(dockerfiles: Iterable[str]) -> list[dict[str, str | None]]:
                 "pinned": image["pinned"] or "",
                 "dockerfile": image["source"],
                 "subject": f"base image {tag}",
+                "build_stage": not bool(image.get("runtime")),
             }
         )
 
@@ -424,25 +440,25 @@ def group_by_package(findings: Iterable[Finding]) -> dict[str, PackageState]:
     return grouped
 
 
-def fingerprint(state: PackageState) -> str:
-    """A stable hash of what this issue would say.
+def subject_fingerprint(packages: dict[str, PackageState]) -> str:
+    """A stable hash of every finding across the subject.
 
-    It covers the advisory id, the installed and fixed versions and the
-    severity, which is exactly the set the alerting rules say should trigger an
-    update. Presentation is excluded, so re-rendering a body does not create a
-    comment.
+    One issue covers the whole subject, so the fingerprint covers the whole
+    finding set: any package appearing, disappearing, changing version or
+    changing severity is a change worth a comment.
     """
 
     lines = [
         "|".join(
             (
+                state.package,
                 finding.vuln_id,
-                finding.package,
                 finding.installed,
                 ",".join(finding.fixed),
                 finding.severity,
             )
         )
+        for state in packages.values()
         for finding in state.findings
     ]
 
@@ -480,28 +496,34 @@ def context_fingerprint(context: dict[str, Any] | None) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 
-def package_state_payload(
-    state: PackageState, context: dict[str, Any] | None = None
+def subject_payload(
+    subject: str,
+    kind: str,
+    packages: dict[str, PackageState],
+    context: dict[str, Any],
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "v": 1,
-        "package": state.package,
-        "fingerprint": fingerprint(state),
-        "findings": [
-            [
-                finding.vuln_id,
-                finding.severity,
-                finding.installed,
-                ",".join(finding.fixed),
-            ]
-            for finding in state.ordered()
+    return {
+        "v": 2,
+        "subject": subject,
+        "kind": kind,
+        "fingerprint": subject_fingerprint(packages),
+        "context": context_fingerprint(context),
+        "packages": [
+            {
+                "package": state.package,
+                "findings": [
+                    [
+                        finding.vuln_id,
+                        finding.severity,
+                        finding.installed,
+                        ",".join(finding.fixed),
+                    ]
+                    for finding in state.ordered()
+                ],
+            }
+            for state in sorted(packages.values(), key=lambda item: item.package)
         ],
     }
-
-    if context is not None:
-        payload["context"] = context_fingerprint(context)
-
-    return payload
 
 
 def encode_state(state: dict[str, Any]) -> str:
@@ -543,8 +565,16 @@ def decode_state(body: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def issue_title(package: str, subject: str) -> str:
-    return f"{ISSUE_TITLE_PREFIX} {package} in {subject}"
+def subject_title(subject: str, kind: str) -> str:
+    """The single issue title for a subject.
+
+    One issue per image or lockfile, not per package. A single Alpine advisory
+    wave touches five packages across four images; per-package issues turn that
+    into twenty notifications for three CVEs.
+    """
+
+    noun = "dependency" if kind == "lockfile" else "container"
+    return f"{ISSUE_TITLE_PREFIX} {noun} findings in {subject}"
 
 
 def belongs_to_subject(title: str, subject: str) -> bool:
@@ -581,58 +611,96 @@ def context_lines(context: dict[str, Any]) -> list[str]:
     return lines
 
 
-def lockfile_remediation(state: PackageState, context: dict[str, Any]) -> str:
+def packages_with_fix(packages: dict[str, PackageState]) -> list[PackageState]:
+    return [
+        state
+        for state in sorted(packages.values(), key=lambda item: item.package)
+        if state.fixed
+    ]
+
+
+def packages_without_fix(packages: dict[str, PackageState]) -> list[str]:
+    return sorted(state.package for state in packages.values() if not state.fixed)
+
+
+def unfixed_note(packages: dict[str, PackageState]) -> list[str]:
+    names = packages_without_fix(packages)
+    if not names:
+        return []
+
+    return [
+        "",
+        "No fixed version is published yet for "
+        + ", ".join(f"`{name}`" for name in names)
+        + "; those resolve when upstream republishes.",
+    ]
+
+
+def lockfile_remediation(
+    packages: dict[str, PackageState], context: dict[str, Any]
+) -> str:
     lockfile = str(context.get("lockfile") or "the lockfile")
     ecosystem = str(context.get("ecosystem") or "").lower()
-    version = state.fixed[0] if state.fixed else None
-    target = f"`{state.package}@{version}`" if version else f"`{state.package}`"
+    fixed = packages_with_fix(packages)
 
     if ecosystem == "npm":
         command = (
-            f"npm install {state.package}@{version}"
-            if version
-            else f"npm install {state.package}@latest"
+            "npm install " + " ".join(f"{state.package}@{state.fixed[0]}" for state in fixed)
+            if fixed
+            else "npm audit fix"
         )
         return "\n".join(
             (
-                f"Bump {target} in `{lockfile}` and commit the regenerated lockfile:",
+                f"Bump the vulnerable packages in `{lockfile}` and commit the "
+                "regenerated lockfile:",
                 "",
                 "```bash",
                 "cd Frontend",
                 command,
                 "npm audit --audit-level=high",
                 "```",
+                *unfixed_note(packages),
                 "",
                 "Dependabot tracks the npm ecosystem for this repository and opens "
-                "the same bump weekly, so taking its pull request is the lower-risk "
-                "path. The frontend image ships only `dist/`, which is why this "
-                "package never appears in an image scan.",
+                "the same bumps weekly, so taking its pull request is the lower-risk "
+                "path. The frontend image ships only `dist/`, which is why these "
+                "packages never appear in an image scan.",
             )
         )
 
-    command = f"composer update {state.package} --with-all-dependencies"
+    command = (
+        "composer update "
+        + " ".join(state.package for state in fixed)
+        + " --with-all-dependencies"
+        if fixed
+        else "composer update --with-all-dependencies"
+    )
     return "\n".join(
         (
-            f"Bump {target} in `{lockfile}` and commit the regenerated lockfile:",
+            f"Bump the vulnerable packages in `{lockfile}` and commit the "
+            "regenerated lockfile:",
             "",
             "```bash",
             "cd campusdesk",
             command,
             "composer audit --locked",
             "```",
+            *unfixed_note(packages),
             "",
             "Dependabot tracks the Composer ecosystem for this repository and opens "
-            "the same bump weekly; taking its pull request is the lower-risk path.",
+            "the same bumps weekly; taking its pull request is the lower-risk path.",
         )
     )
 
 
-def base_remediation(state: PackageState, context: dict[str, Any]) -> str:
+def base_remediation(
+    packages: dict[str, PackageState], context: dict[str, Any]
+) -> str:
     base_image = str(context.get("base_image") or "the base image")
     dockerfile = str(context.get("dockerfile") or "the Dockerfile")
     drift = str(context.get("drift") or "unknown")
     upstream = str(context.get("upstream_digest") or "").strip()
-    fixed = state.fixed[0] if state.fixed else None
+    fixed = packages_with_fix(packages)
 
     lines = [f"Base image `{base_image}` in `{dockerfile}`.", ""]
 
@@ -653,51 +721,54 @@ def base_remediation(state: PackageState, context: dict[str, Any]) -> str:
         )
         return "\n".join(lines)
 
-    install_command = (
-        f'RUN apk add --no-cache "{state.package}={fixed}"'
-        if fixed
-        else f'RUN apk add --no-cache "{state.package}"'
-    )
-    apt_hint = (
-        f'`apt-get install -y --no-install-recommends "{state.package}={fixed}"`'
-        if fixed
-        else f'`apt-get install -y --no-install-recommends "{state.package}"`'
-    )
+    if fixed:
+        pins = " ".join(f'"{state.package}={state.fixed[0]}"' for state in fixed)
+        lines.extend(
+            (
+                "**Preferred:** bump the base digest in "
+                f"`{dockerfile}` once upstream republishes. "
+                + (
+                    "This scan resolved the tag to the same digest that is already "
+                    "pinned, so there is no newer base to move to yet."
+                    if drift == "current"
+                    else "This scan could not confirm that the pin still matches the "
+                    "upstream tag, so check the tag before assuming a bump is available."
+                ),
+                "",
+                "**Until then:** pin the fixed packages in the layer that installs them:",
+                "",
+                "```dockerfile",
+                f"RUN apk add --no-cache {pins}",
+                "```",
+                "",
+                "For a Debian base use `apt-get install -y --no-install-recommends` "
+                "with the same `package=version` pairs. The pins fail loudly when the "
+                "repository prunes a revision instead of drifting silently.",
+                "",
+                "Do **not** run `apk upgrade --no-cache`: it makes the image depend on "
+                "when it was built, which is what the digest pins exist to prevent, and "
+                "`verify-reproducibility` would not catch the drift.",
+                *unfixed_note(packages),
+            )
+        )
+        return "\n".join(lines)
 
     lines.extend(
         (
-            "**Preferred:** bump the base digest in "
-            f"`{dockerfile}` once upstream republishes. "
-            + (
-                "This scan resolved the tag to the same digest that is already "
-                "pinned, so there is no newer base to move to yet."
-                if drift == "current"
-                else "This scan could not confirm that the pin still matches the "
-                "upstream tag, so check the tag before assuming a bump is available."
-            ),
-            "",
-            "**Until then:** pin the fixed package in the layer that installs it:",
-            "",
-            "```dockerfile",
-            install_command,
-            "```",
-            "",
-            f"For a Debian base use {apt_hint} instead. The pin fails loudly when the "
-            "repository prunes that revision instead of drifting silently.",
-            "",
-            "Do **not** run `apk upgrade --no-cache`: it makes the image depend on "
-            "when it was built, which is what the digest pins exist to prevent, and "
-            "`verify-reproducibility` would not catch the drift.",
+            "No fixed version is published yet for any package this scan reports, so "
+            "there is nothing to pin. This closes when upstream republishes the base.",
         )
     )
-
     return "\n".join(lines)
 
 
-def image_remediation(state: PackageState, context: dict[str, Any]) -> str:
+def image_remediation(
+    packages: dict[str, PackageState], context: dict[str, Any]
+) -> str:
     digest = str(context.get("digest") or "the deployed digest")
     release = str(context.get("release") or "")
     dockerfile = str(context.get("dockerfile") or "")
+    fixed = packages_with_fix(packages)
 
     lines = [
         "This is the artifact that actually runs on staging, resolved from the "
@@ -725,58 +796,101 @@ def image_remediation(state: PackageState, context: dict[str, Any]) -> str:
             )
         )
 
-    if state.fixed:
+    if fixed:
+        pairs = ", ".join(f"`{state.package}={state.fixed[0]}`" for state in fixed)
         lines.extend(
             (
                 "",
                 "If the registry has not republished the base yet, pin the fixed "
-                f"package in the Dockerfile (`{state.package}={state.fixed[0]}`) so "
-                "the build fails loudly when that revision disappears.",
+                f"packages in the Dockerfile ({pairs}) so the build fails loudly when "
+                "a revision disappears.",
             )
         )
 
+    lines.extend(unfixed_note(packages))
     return "\n".join(lines)
+
+
+def plural(count: int, singular: str, plural_form: str | None = None) -> str:
+    return singular if count == 1 else (plural_form or f"{singular}s")
+
+
+def severity_counts(packages: dict[str, PackageState]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for state in packages.values():
+        for severity, count in state.counts.items():
+            counts[severity] = counts.get(severity, 0) + count
+    return counts
+
+
+def severity_summary(packages: dict[str, PackageState]) -> str:
+    return ", ".join(
+        f"{severity} {count}"
+        for severity, count in sorted(
+            severity_counts(packages).items(),
+            key=lambda item: -SEVERITY_RANK.get(item[0], 0),
+        )
+    )
+
+
+def remediation_for(
+    kind: str, packages: dict[str, PackageState], context: dict[str, Any]
+) -> str:
+    if kind == "base":
+        return base_remediation(packages, context)
+    if kind == "image":
+        return image_remediation(packages, context)
+    return lockfile_remediation(packages, context)
 
 
 def render_body(
     subject: str,
-    state: PackageState,
+    kind: str,
+    packages: dict[str, PackageState],
     context: dict[str, Any],
     generated_at: datetime,
-    kind: str,
 ) -> str:
-    """Render the issue body for one package."""
+    """Render the single subject issue: one table, every package."""
 
-    if kind == "base":
-        remediation = base_remediation(state, context)
-    elif kind == "image":
-        remediation = image_remediation(state, context)
-    else:
-        remediation = lockfile_remediation(state, context)
-
-    severity_summary = ", ".join(
-        f"{severity} {count}"
-        for severity, count in sorted(
-            state.counts.items(), key=lambda item: -SEVERITY_RANK.get(item[0], 0)
-        )
+    states = sorted(
+        packages.values(),
+        key=lambda item: (-SEVERITY_RANK.get(item.highest, 0), item.package),
+    )
+    total = sum(len(state.findings) for state in states)
+    highest = max(
+        (state.highest for state in states),
+        key=lambda severity: SEVERITY_RANK.get(severity, 0),
+        default="UNKNOWN",
     )
 
-    rows = []
-    for finding in state.ordered():
-        if finding.url.startswith("https://"):
-            advisory = f"[{finding.vuln_id}]({finding.url})"
-        else:
-            advisory = finding.vuln_id
-
-        rows.append(
-            "| {advisory} | {severity} | {installed} | {fixed} | {summary} |".format(
-                advisory=advisory,
-                severity=finding.severity,
-                installed=f"`{finding.installed}`" if finding.installed else "—",
-                fixed=format_versions(finding.fixed),
-                summary=summarise(finding.title),
+    summary_rows = []
+    detail_rows = []
+    for state in states:
+        summary_rows.append(
+            "| `{package}` | {highest} | {installed} | {fixed} | {count} |".format(
+                package=state.package,
+                highest=state.highest,
+                installed=format_versions(state.installed),
+                fixed=format_versions(state.fixed),
+                count=len(state.findings),
             )
         )
+
+        for finding in state.ordered():
+            if finding.url.startswith("https://"):
+                advisory = f"[{finding.vuln_id}]({finding.url})"
+            else:
+                advisory = finding.vuln_id
+
+            detail_rows.append(
+                "| `{package}` | {advisory} | {severity} | {installed} | {fixed} |".format(
+                    package=state.package,
+                    advisory=advisory,
+                    severity=finding.severity,
+                    installed=f"`{finding.installed}`" if finding.installed else "—",
+                    fixed=format_versions(finding.fixed),
+                )
+            )
 
     exposure = str(context.get("exposure") or "").strip()
     run_url = str(context.get("run_url") or "").strip()
@@ -784,9 +898,12 @@ def render_body(
     generated = generated_at.strftime("%Y-%m-%d %H:%M UTC")
 
     parts: list[str] = [
-        encode_state(package_state_payload(state, context)),
+        encode_state(subject_payload(subject, kind, packages, context)),
         "",
-        f"## {state.highest} vulnerabilities in `{state.package}`",
+        (
+            f"## {total} {highest} {plural(total, 'finding')} across "
+            f"{len(states)} {plural(len(states), 'package')} in `{subject}`"
+        ),
         "",
     ]
 
@@ -796,18 +913,26 @@ def render_body(
 
     parts.extend(
         (
-            f"- Installed: {format_versions(state.installed)}",
-            f"- Fixed in: {format_versions(state.fixed, 'no fixed version published yet')}",
-            f"- Severity: {severity_summary}",
+            "- Packages: " + ", ".join(f"`{state.package}`" for state in states),
+            f"- Severity: {severity_summary(packages)}",
             f"- Scanned: {generated}",
             "",
-            "| Advisory | Severity | Installed | Fixed | Summary |",
+            "| Package | Highest | Installed | Fixed | Advisories |",
             "| --- | --- | --- | --- | --- |",
-            *rows,
+            *summary_rows,
+            "",
+            "<details>",
+            "<summary>Advisory detail</summary>",
+            "",
+            "| Package | Advisory | Severity | Installed | Fixed |",
+            "| --- | --- | --- | --- | --- |",
+            *detail_rows,
+            "",
+            "</details>",
             "",
             "### Remediation",
             "",
-            remediation,
+            remediation_for(kind, packages, context),
         )
     )
 
@@ -820,9 +945,9 @@ def render_body(
             "---",
             "",
             "Filed by the scheduled security scan "
-            "(`.github/workflows/security-scan.yml`). Comment on it if the finding "
-            "is accepted as a risk; it closes automatically when the next scan for "
-            "this subject no longer reports this package.",
+            "(`.github/workflows/security-scan.yml`). One issue covers every "
+            "package in this subject; it closes automatically when a scan reports "
+            "no CRITICAL or HIGH findings for it.",
         )
     )
 
@@ -834,79 +959,112 @@ def render_body(
 
 
 def render_change_comment(
-    state: PackageState,
+    subject: str,
+    packages: dict[str, PackageState],
     previous: dict[str, Any] | None,
     generated_at: datetime,
 ) -> str:
-    """Describe what changed since the body was last written."""
+    """Describe what changed since the subject's body was last written."""
 
-    current = package_state_payload(state)
-    new_rows = {str(row[0]): row for row in current["findings"]}
-    old_rows: dict[str, list[Any]] = {}
+    current = {
+        state.package: [
+            [finding.vuln_id, finding.severity, finding.installed, ",".join(finding.fixed)]
+            for finding in state.ordered()
+        ]
+        for state in packages.values()
+    }
 
+    previous_packages: dict[str, list[list[Any]]] = {}
     if previous:
-        for row in previous.get("findings") or []:
-            if isinstance(row, list) and row:
-                old_rows[str(row[0])] = row
+        for entry in previous.get("packages") or []:
+            if not isinstance(entry, dict) or not entry.get("package"):
+                continue
+            previous_packages[str(entry["package"])] = [
+                row for row in entry.get("findings") or [] if isinstance(row, list)
+            ]
 
-    def previous_column(index: int) -> list[str]:
+    def advisory_ids(rows: Sequence[Sequence[Any]]) -> set[str]:
+        return {str(row[0]) for row in rows if row}
+
+    def column(rows: Sequence[Sequence[Any]], index: int) -> list[str]:
+        return sorted(
+            {str(row[index]) for row in rows if len(row) > index and str(row[index])}
+        )
+
+    def fixed_versions(rows: Sequence[Sequence[Any]]) -> list[str]:
         return sorted(
             {
-                str(row[index])
-                for row in old_rows.values()
-                if len(row) > index and str(row[index])
+                version.strip()
+                for row in rows
+                if len(row) > 3
+                for version in str(row[3]).split(",")
+                if version.strip()
             }
         )
 
-    previous_installed = previous_column(2)
-    previous_fixed = sorted(
-        {
-            version.strip()
-            for row in old_rows.values()
-            if len(row) > 3
-            for version in str(row[3]).split(",")
-            if version.strip()
-        }
-    )
-    installed_now = list(state.installed)
-    fixed_now = list(state.fixed)
-
-    previous_highest = "UNKNOWN"
-    if previous:
-        previous_highest = max(
-            (str(row[1]) for row in old_rows.values() if len(row) > 1),
+    def highest(rows: Sequence[Sequence[Any]]) -> str:
+        return max(
+            (str(row[1]) for row in rows if len(row) > 1),
             key=lambda severity: SEVERITY_RANK.get(severity, 0),
             default="UNKNOWN",
         )
 
-    added = sorted(set(new_rows) - set(old_rows))
-    resolved = sorted(set(old_rows) - set(new_rows))
+    current_ids = {vuln for rows in current.values() for vuln in advisory_ids(rows)}
+    previous_ids = {vuln for rows in previous_packages.values() for vuln in advisory_ids(rows)}
+    added = sorted(current_ids - previous_ids)
+    resolved = sorted(previous_ids - current_ids)
+    new_packages = sorted(set(current) - set(previous_packages))
+    gone_packages = sorted(set(previous_packages) - set(current))
 
     changes = [
-        f"- Advisories reported: {len(new_rows)}",
-        f"- New: {', '.join(added) if added else 'none'}",
-        f"- No longer reported: {', '.join(resolved) if resolved else 'none'}",
+        f"- Packages reported: {len(current)} (was {len(previous_packages)})",
+        f"- Advisories reported: {len(current_ids)} (was {len(previous_ids)})",
     ]
 
-    if previous_installed != installed_now:
+    if new_packages:
         changes.append(
-            "- Installed version: {} → {}".format(
-                format_versions(previous_installed), format_versions(installed_now)
-            )
+            "- New packages: " + ", ".join(f"`{name}`" for name in new_packages)
         )
-
-    if previous_fixed != fixed_now:
+    if gone_packages:
         changes.append(
-            "- Fixed versions: {} → {}".format(
-                format_versions(previous_fixed), format_versions(fixed_now)
-            )
+            "- Packages no longer reported: "
+            + ", ".join(f"`{name}`" for name in gone_packages)
         )
+    if added:
+        changes.append("- New advisories: " + ", ".join(added))
+    if resolved:
+        changes.append("- Advisories no longer reported: " + ", ".join(resolved))
 
-    if previous and previous_highest != state.highest:
-        changes.append(f"- Highest severity: {previous_highest} → {state.highest}")
+    for name in sorted(set(current) & set(previous_packages)):
+        before, after = previous_packages[name], current[name]
+        notes = []
 
-    if len(changes) == 3 and added == [] and resolved == []:
-        changes.append("- Presentation only; the finding set is unchanged.")
+        if column(before, 2) != column(after, 2):
+            notes.append(
+                "installed {} → {}".format(
+                    format_versions(column(before, 2)), format_versions(column(after, 2))
+                )
+            )
+        if fixed_versions(before) != fixed_versions(after):
+            notes.append(
+                "fixed {} → {}".format(
+                    format_versions(fixed_versions(before)),
+                    format_versions(fixed_versions(after)),
+                )
+            )
+        if highest(before) != highest(after):
+            notes.append(f"{highest(before)} → {highest(after)}")
+
+        if not notes:
+            package_added = sorted(advisory_ids(after) - advisory_ids(before))
+            package_gone = sorted(advisory_ids(before) - advisory_ids(after))
+            if package_added:
+                notes.append("new " + ", ".join(package_added))
+            elif package_gone:
+                notes.append(", ".join(package_gone) + " resolved")
+
+        if notes:
+            changes.append(f"- `{name}`: " + "; ".join(notes))
 
     lines = [
         f"### Scan update — {generated_at.strftime('%Y-%m-%d %H:%M UTC')}",
@@ -921,25 +1079,64 @@ def render_change_comment(
 def render_clean_comment(subject: str, generated_at: datetime) -> str:
     return "\n".join(
         (
-            "No CRITICAL or HIGH findings were reported for this package in the "
+            "No CRITICAL or HIGH findings were reported for this subject in the "
             f"latest scan of `{subject}` "
             f"({generated_at.strftime('%Y-%m-%d %H:%M UTC')}).",
             "",
-            "Closing automatically; a later scan files a new issue if the package "
-            "comes back.",
+            "Closing automatically; a later scan files a new issue if findings "
+            "return.",
+        )
+    )
+
+
+def render_build_stage_comment(subject: str, generated_at: datetime) -> str:
+    return "\n".join(
+        (
+            f"`{subject}` is a build stage: its packages never reach the published "
+            "artifact, so its findings are reported in the run summary only and no "
+            "longer open an issue.",
+            "",
+            "The scan still reports them in the job summary every run "
+            f"({generated_at.strftime('%Y-%m-%d %H:%M UTC')}). Closing this issue so "
+            "the security queue only carries artifacts that run.",
+        )
+    )
+
+
+def render_superseded_comment(
+    subject: str, title: str, generated_at: datetime
+) -> str:
+    return "\n".join(
+        (
+            f"Findings for this subject are now tracked in one issue: `{title}` "
+            "(one report with the full package table).",
+            "",
+            "Closing this per-package issue so the subject has a single place to "
+            f"look ({generated_at.strftime('%Y-%m-%d %H:%M UTC')}).",
         )
     )
 
 
 def render_summary(
     subject: str,
+    kind: str,
     packages: dict[str, PackageState],
-    entries: Sequence["IssueOutcome"],
+    outcomes: Sequence["IssueOutcome"],
     context: dict[str, Any],
     generated_at: datetime,
     report_issues: bool,
+    build_stage: bool,
 ) -> str:
-    lines = [f"### Security scan — `{subject}`", ""]
+    lines = [f"### Security scan — `{subject}` (`{kind}`)", ""]
+
+    if build_stage:
+        lines.extend(
+            (
+                "_Build stage: reported here only, because its packages never reach "
+                "the published artifact._",
+                "",
+            )
+        )
 
     metadata = context_lines(context)
     if metadata:
@@ -949,36 +1146,34 @@ def render_summary(
     if packages:
         lines.extend(
             (
-                "| Package | Highest | Installed | Advisories | Action |",
-                "| --- | --- | --- | --- | --- |",
+                "| Package | Highest | Installed | Findings |",
+                "| --- | --- | --- | --- |",
             )
         )
-        by_package = {entry.package: entry for entry in entries}
         for state in sorted(
             packages.values(),
             key=lambda item: (-SEVERITY_RANK.get(item.highest, 0), item.package),
         ):
-            entry = by_package.get(state.package)
             lines.append(
-                "| `{package}` | {highest} | {installed} | {count} | {action} |".format(
+                "| `{package}` | {highest} | {installed} | {count} |".format(
                     package=state.package,
                     highest=state.highest,
                     installed=format_versions(state.installed),
                     count=len(state.findings),
-                    action=entry.action if entry else "none",
                 )
             )
     else:
         lines.append("No CRITICAL or HIGH findings.")
 
-    closures = [entry for entry in entries if entry.action in {"closed", "would close"}]
-    if closures:
-        lines.append("")
-        lines.append(
-            "Closed as no longer reported: "
-            + ", ".join(f"`{entry.package}`" for entry in closures)
-            + "."
-        )
+    if outcomes:
+        main, *others = outcomes
+        label = main.action + (f" `#{main.number}`" if main.number else "")
+        lines.extend(("", f"- Issue: {label}"))
+        if others:
+            lines.append(
+                "- Retired: "
+                + ", ".join(f"`{entry.title}`" for entry in others)
+            )
 
     if not report_issues:
         lines.extend(
@@ -1000,12 +1195,11 @@ def render_summary(
 
 @dataclass
 class IssueOutcome:
-    """What happened to one package's issue in this run."""
+    """What happened to the subject's issue in this run."""
 
-    package: str
     action: str
-    number: int | None = None
     title: str = ""
+    number: int | None = None
 
 
 class GhClient:
@@ -1181,133 +1375,110 @@ def reconcile(
     context: dict[str, Any],
     generated_at: datetime,
     report_issues: bool,
+    build_stage: bool = False,
 ) -> list[IssueOutcome]:
-    """Create, update or close one issue per (package, subject).
+    """Create, refresh or close the single issue for a subject.
 
-    These are the rules written down in ``Docs/SECURITY.md``: one issue per
-    package with a stable title, a comment only when the finding set changes,
-    and an automatic close when a scan comes back clean.
+    The rules are the ones in ``Docs/SECURITY.md``: one issue per image or
+    lockfile, a comment only when the finding set changes, a silent body
+    refresh when only the context moved, and an automatic close when the
+    subject comes back clean. Build-stage subjects are reported in the run
+    summary only, and any issue they already have is retired.
     """
 
     label = str(context.get("label") or "security-scan")
-    open_issues = client.open_issues(label)
-    by_title = {
-        str(issue.get("title") or ""): issue
-        for issue in open_issues
-        if str(issue.get("title") or "").startswith(f"{ISSUE_TITLE_PREFIX} ")
-    }
-
-    outcomes: list[IssueOutcome] = []
-    current_titles: set[str] = set()
-
-    ordered = sorted(
-        packages.values(),
-        key=lambda item: (-SEVERITY_RANK.get(item.highest, 0), item.package),
+    title = subject_title(subject, kind)
+    subject_issues = [
+        issue
+        for issue in client.open_issues(label)
+        if belongs_to_subject(str(issue.get("title") or ""), subject)
+    ]
+    target = next(
+        (
+            issue
+            for issue in subject_issues
+            if str(issue.get("title") or "") == title
+        ),
+        None,
     )
+    legacy = [issue for issue in subject_issues if issue is not target]
+    outcomes: list[IssueOutcome] = []
 
-    for state in ordered:
-        title = issue_title(state.package, subject)
-        current_titles.add(title)
-        body = render_body(subject, state, context, generated_at, kind)
-        issue = by_title.get(title)
-
-        if issue is None:
+    if build_stage:
+        outcomes.append(IssueOutcome("not filed (build stage)"))
+        for issue in subject_issues:
+            number = int(issue.get("number"))
             if report_issues:
-                number = client.create(title, body, label)
-                outcomes.append(
-                    IssueOutcome(
-                        package=state.package,
-                        action="created",
-                        number=number,
-                        title=title,
-                    )
-                )
-                print(f"created: {title} (#{number})")
-            else:
-                outcomes.append(
-                    IssueOutcome(
-                        package=state.package, action="would create", title=title
-                    )
-                )
-                print(f"would create: {title}")
-            continue
+                client.close(number, render_build_stage_comment(subject, generated_at))
+            action = "retired" if report_issues else "would retire"
+            outcomes.append(
+                IssueOutcome(action, str(issue.get("title") or ""), number)
+            )
+            print(f"{action}: {issue.get('title')} (#{number})")
+        print(f"not filed: {subject} (build stage)")
+        return outcomes
 
-        number = int(issue.get("number"))
-        previous = decode_state(str(issue.get("body") or ""))
+    if not packages:
+        for issue in subject_issues:
+            number = int(issue.get("number"))
+            if report_issues:
+                client.close(number, render_clean_comment(subject, generated_at))
+        number = int(target["number"]) if target else None
+        action = "closed" if report_issues else "would close"
+        outcomes.append(IssueOutcome(action, title, number))
+        print(f"{action}: {title}" + (f" (#{number})" if number else ""))
+        return outcomes
+
+    body = render_body(subject, kind, packages, context, generated_at)
+
+    if target is None:
+        number = client.create(title, body, label) if report_issues else None
+        action = "created" if report_issues else "would create"
+        outcomes.append(IssueOutcome(action, title, number))
+        print(f"{action}: {title}" + (f" (#{number})" if number else ""))
+    else:
+        number = int(target.get("number"))
+        previous = decode_state(str(target.get("body") or ""))
         same_findings = previous is not None and previous.get(
             "fingerprint"
-        ) == fingerprint(state)
-        context_changed = (
-            previous is None or previous.get("context") != context_fingerprint(context)
-        )
+        ) == subject_fingerprint(packages)
+        same_context = previous is not None and previous.get(
+            "context"
+        ) == context_fingerprint(context)
 
-        if same_findings and not context_changed:
-            outcomes.append(
-                IssueOutcome(
-                    package=state.package,
-                    action="unchanged",
-                    number=number,
-                    title=title,
-                )
-            )
-            print(f"unchanged: {title} (#{number})")
-            continue
-
-        if same_findings:
-            # Nothing about the finding set changed, only a fact the body
-            # states (pin, upstream digest, drift). Rewrite the body so it
-            # stays truthful, but keep the comment stream for real changes.
+        if same_findings and same_context:
+            action = "unchanged"
+        elif same_findings:
+            # Only a fact the body states moved (pin, upstream digest, drift).
+            # Keep the body truthful without adding a comment.
             if report_issues:
                 client.edit(number, body)
-
-            refreshed = "refreshed" if report_issues else "would refresh"
-            outcomes.append(
-                IssueOutcome(
-                    package=state.package,
-                    action=refreshed,
-                    number=number,
-                    title=title,
+            action = "refreshed" if report_issues else "would refresh"
+        else:
+            if report_issues:
+                client.comment(
+                    number,
+                    render_change_comment(subject, packages, previous, generated_at),
                 )
-            )
-            print(f"{refreshed}: {title} (#{number})")
-            continue
+                client.edit(number, body)
+            action = "updated" if report_issues else "would update"
 
-        if report_issues:
-            client.comment(number, render_change_comment(state, previous, generated_at))
-            client.edit(number, body)
+        outcomes.append(IssueOutcome(action, title, number))
+        print(f"{action}: {title} (#{number})")
 
-        outcomes.append(
-            IssueOutcome(
-                package=state.package,
-                action="updated" if report_issues else "would update",
-                number=number,
-                title=title,
-            )
-        )
-        print(f"{'updated' if report_issues else 'would update'}: {title} (#{number})")
-
-    for title, issue in sorted(by_title.items()):
-        if title in current_titles or not belongs_to_subject(title, subject):
-            continue
-
-        package = title[len(f"{ISSUE_TITLE_PREFIX} ") : -len(f" in {subject}")]
+    for issue in legacy:
         number = int(issue.get("number"))
-
         if report_issues:
-            client.close(number, render_clean_comment(subject, generated_at))
-
-        outcomes.append(
-            IssueOutcome(
-                package=package,
-                action="closed" if report_issues else "would close",
-                number=number,
-                title=title,
+            client.close(
+                number, render_superseded_comment(subject, title, generated_at)
             )
+        action = "retired" if report_issues else "would retire"
+        outcomes.append(
+            IssueOutcome(action, str(issue.get("title") or ""), number)
         )
-        print(f"{'closed' if report_issues else 'would close'}: {title} (#{number})")
+        print(f"{action}: {issue.get('title')} (#{number})")
 
     return outcomes
-
 
 # ---------------------------------------------------------------------------
 # Command line
@@ -1411,15 +1582,18 @@ def command_report(arguments: argparse.Namespace) -> int:
         context=context,
         generated_at=generated_at,
         report_issues=arguments.report_issues,
+        build_stage=arguments.build_stage,
     )
 
     summary = render_summary(
         subject=arguments.subject,
+        kind=arguments.kind,
         packages=packages,
-        entries=outcomes,
+        outcomes=outcomes,
         context=context,
         generated_at=generated_at,
         report_issues=arguments.report_issues,
+        build_stage=arguments.build_stage,
     )
 
     if arguments.summary:
@@ -1473,6 +1647,11 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--verbose", action="store_true")
     report.add_argument("--report-issues", dest="report_issues", action="store_true")
     report.add_argument("--no-report-issues", dest="report_issues", action="store_false")
+    report.add_argument(
+        "--build-stage",
+        action="store_true",
+        help="report in the summary only and retire any issue for the subject",
+    )
     report.set_defaults(report_issues=True, handler=command_report)
 
     return parser

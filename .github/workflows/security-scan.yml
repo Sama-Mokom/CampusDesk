@@ -172,6 +172,19 @@ jobs:
             --current "$current" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Warn when the base has moved
+        if: ${{ steps.upstream.outputs.drift != 'current' }}
+        shell: bash
+        env:
+          TAG: ${{ matrix.tag }}
+          DRIFT: ${{ steps.upstream.outputs.drift }}
+          PINNED: ${{ steps.upstream.outputs.pinned_digest }}
+          UPSTREAM: ${{ steps.upstream.outputs.upstream_digest }}
+        run: |
+          set -euo pipefail
+
+          echo "::warning title=Base image drift::${TAG} is '${DRIFT}' (pinned ${PINNED:-none}, upstream ${UPSTREAM:-unknown}). Take the Dependabot digest bump, or pin the fixed packages while upstream lags."
+
       - name: Scan the upstream tag
         id: scan
         uses: aquasecurity/trivy-action@v0.36.0
@@ -197,6 +210,7 @@ jobs:
           PINNED: ${{ matrix.pinned }}
           UPSTREAM: ${{ steps.upstream.outputs.upstream_digest }}
           DRIFT: ${{ steps.upstream.outputs.drift }}
+          BUILD_STAGE: ${{ matrix.build_stage }}
           REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
           SCAN_FILE: scan-${{ matrix.name }}.json
         run: |
@@ -237,7 +251,11 @@ jobs:
             }' > "$context"
 
           flags=(--report-issues)
-          if [[ "$REPORT_ISSUES" != "true" ]]; then
+          if [[ "$BUILD_STAGE" == "true" ]]; then
+            # Build stages are reported in the summary only, and any issue they
+            # already have is retired.
+            flags=(--build-stage)
+          elif [[ "$REPORT_ISSUES" != "true" ]]; then
             flags=(--no-report-issues)
           fi
 
