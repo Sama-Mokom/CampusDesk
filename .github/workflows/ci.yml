@@ -125,6 +125,9 @@ jobs:
     with:
       push: false
       image_tag: ${{ github.sha }}
+      # Scan the PR-built images, so a base-image finding fails the pull
+      # request instead of the development push that follows the merge.
+      scan: true
 
   publish-images:
     name: Publish release images (development)
