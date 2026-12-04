@@ -1,14 +1,14 @@
 # CampusDesk CI/CD Comprehensive Implementation and Operations Guide
 
-**Coverage:** Local Docker foundation completed 25 September 2026 through Session Manager interactive-access and port-forward validation completed 12 October 2026
+**Coverage:** Local Docker foundation completed 25 September 2026 through Session Manager interactive-access and port-forward validation completed 12 October 2026, with the CI/scan and deployment records reviewed to 3 December 2026
 
-**Last reviewed and updated:** 26 November 2026
+**Last reviewed and updated:** 4 December 2026
 
 **Repository branches:** `development` remains the deployment integration target; the account-security change sequence was prepared on `valib`. Recovery automation and its validation record were merged by PR #20 at merge commit `989ca54`.
 
 **Verified recovery implementation commit:** `e3c53363f85369c0a0f9f6823c3cef4d041b532a Add staging backup and recovery automation`
 
-**Current phase:** CI, immutable ECR publication, manually approved SSM deployment automation, attachment-volume hardening, staging functional verification, off-host backup automation, isolated restore testing, scheduled freshness monitoring, account-security deployment, staging credential remediation, post-remediation recovery verification, Session Manager access validation, and host operating-system privilege hardening are complete; SSH removal remains a separately gated decision, while DNS and HTTPS remain the next public-access gates
+**Current phase:** CI, immutable ECR publication, manually approved SSM deployment automation, attachment-volume hardening, staging functional verification, off-host backup automation, isolated restore testing, scheduled freshness monitoring, account-security deployment, staging credential remediation, post-remediation recovery verification, Session Manager access validation, host operating-system privilege hardening, and the scheduled container/dependency vulnerability scan are complete; SSH removal remains a separately gated decision, while DNS and HTTPS remain the next public-access gates
 
 **Runtime status:** the staging application is healthy and reachable through a Session Manager port-forwarding session at `http://localhost:18080`; interactive Session Manager shell access, port forwarding, request lifecycle, role transitions, account disablement, retained-persona access, notifications, collection, private attachment upload/download, manual and scheduled off-host recovery capture, isolated restore, and backup-freshness heartbeat have been functionally verified. Source-restricted SSH remains enabled only as the current rollback path.
 
@@ -37,8 +37,8 @@ The local foundation established a reproducible, production-style container envi
 
 ### Verified starting point and quality baseline
 
-- Backend: Laravel 12.56.0, PHP 8.3 target, Composer, Sanctum Bearer tokens, Eloquent, database queues, private local storage, and queued mail notifications.
-- Frontend: Vue 3, TypeScript, Axios, Vite 6.4.2, Vitest, and ESLint.
+- Backend: Laravel 12.56.0 at the September 2026 baseline; the repository is now on Laravel 13.44.1 (`composer.json`/`composer.lock`; a local `vendor/` tree may lag), with PHP 8.3 as the platform target (`composer.json` requires `^8.2` and pins `platform.php` to 8.3.0), Composer, Sanctum Bearer tokens, Eloquent, database queues, private local storage, and queued mail notifications.
+- Frontend: Vue 3, TypeScript, Axios, Vite 6.4.2 at the September baseline (now 6.4.6), Vitest, and ESLint.
 - Database: MySQL.
 - Frontend package manager: npm with `package-lock.json`; the competing pnpm lock file was removed.
 - Generated `Frontend/dist/` output is ignored and rebuilt from source.
@@ -69,11 +69,13 @@ flowchart LR
 
 Only the frontend publishes a host port. Backend, worker, and database communicate on the Compose network and are not directly reachable from the host.
 
+The local stack now runs seven services — `db`, `backend`, `worker`, `realtime-worker`, `reverb`, `scheduler`, and `frontend` ([`compose.yaml`](../compose.yaml)). The diagram and the service notes below record the four-service foundation verified on 25 September 2026; the realtime-worker, Reverb, and scheduler services were added with the realtime delivery work.
+
 ### Local service responsibilities
 
 `frontend`:
 
-- builds from `Frontend/Dockerfile` using Node 22 Alpine only during the build stage;
+- builds from `Frontend/Dockerfile` using Node 26 Alpine only during the build stage;
 - runs `npm ci` and `npm run build`;
 - copies `dist/` into a small Nginx runtime image;
 - publishes `localhost:8080` to container port 80;
@@ -339,9 +341,9 @@ The following state has been confirmed by repository inspection and operator evi
 - Published images are tagged with the full Git commit SHA.
 - EC2 pulls images with its instance role and deploys exact ECR digest references.
 - The EC2 role can pull from only the two CampusDesk repositories and cannot push.
-- The staging stack consists of MySQL, Laravel/Apache, a Laravel queue worker, and Vue/Nginx.
+- The staging stack consists of MySQL, Laravel/Apache, a default queue worker, a realtime queue worker, the Reverb WebSocket server, the scheduler, the one-shot attachments initializer, and Vue/Nginx.
 - Only Nginx is bound on the host, and it is bound to `127.0.0.1:8080` rather than a public interface.
-- Access currently uses SSH local forwarding to `localhost:18080` on the developer machine.
+- Access uses a loopback port forward on `localhost:18080` — SSH local forwarding, or the Session Manager port-forwarding session validated on 12 October 2026 — while source-restricted SSH remains the rollback path.
 - All migrations have run successfully.
 - The full demonstration dataset has been seeded successfully as an explicit one-time operation.
 - A Super Admin user and profile were created separately and successfully.
@@ -351,7 +353,7 @@ The following state has been confirmed by repository inspection and operator evi
 - The EC2 instance is an online Systems Manager managed node; the SSM Agent is enabled and running.
 - A protected GitHub `staging` environment limits deployment to `development` and requires manual approval.
 - A dedicated environment-scoped GitHub OIDC role can verify release images and invoke only the restricted staging SSM document on the exact staging instance.
-- The manual `workflow_dispatch` deployment validates a full development commit SHA, resolves both ECR tags to immutable digests, invokes SSM, waits for completion, and records a deployment summary.
+- The manual `workflow_dispatch` deployment validates a full development commit SHA, reads `/campusdesk/releases/<sha>` and verifies both ECR tags resolve to the manifest's immutable digests, invokes SSM, waits for completion, and records a deployment summary.
 - The fixed root-owned host deployment script performs locking, image verification, controlled downtime, one migration run, service recreation, health checks, and API smoke tests.
 - The first automated deployment normalized the previously mixed backend/frontend release to commit `4832503f4ade9c7bb2aa4787d62785459d3613c8`.
 - Repeating that release exercised the idempotent no-op path: health checks ran without image pulls, migrations, container recreation, or downtime.
@@ -390,10 +392,15 @@ flowchart LR
     Laptop[Operator workstation and browser] -->|Session Manager port forward localhost:18080| SSM
     SSM -->|managed-node channel to loopback port 8080| Frontend[Frontend: Nginx and Vue]
     Frontend -->|/api through Docker DNS| Backend[Backend: Apache and Laravel]
+    Frontend -->|/app and /apps WebSocket proxy| Reverb[Reverb server: 8085]
+    Backend -->|broadcast events| Reverb
     Backend --> DB[(MySQL 8.4)]
-    Worker[Laravel queue worker] --> DB
+    Worker[Default queue worker] --> DB
+    Realtime[Realtime queue worker] --> DB
+    Scheduler[Scheduler] --> DB
     Backend --> Attachments[(attachments_data)]
     Worker --> Attachments
+    Realtime --> Attachments
     Init[attachments-init] -->|owner www-data, mode 0750| Attachments
     DB --> DBData[(db_data)]
 ```
@@ -438,7 +445,7 @@ The workflow runs for:
 - pushes to `development`; and
 - manual `workflow_dispatch` runs.
 
-The workflow-level permission is `contents: read`. The `publish-images` caller and the `release-manifest` job elevate their job-specific permissions with `id-token: write`, which is required for OIDC role assumption. The `validate-images` caller uses only `contents: read`.
+The workflow-level permission is `contents: read`. The `publish-images` and `scan-release` jobs and the `release-manifest` job elevate their job-specific permissions with `id-token: write`, which is required for OIDC role assumption. The `validate-images` caller uses only `contents: read`.
 
 ### Quality gates
 
@@ -449,8 +456,9 @@ Backend job:
 1. checks out the repository;
 2. configures PHP 8.3 and Composer 2;
 3. verifies PHP, Composer, and `pdo_sqlite`;
-4. installs the locked dependencies, including development packages; and
-5. runs `composer test`.
+4. installs the locked dependencies, including development packages;
+5. runs `composer audit --locked --no-interaction`; and
+6. runs `composer test`.
 
 The backend test environment uses SQLite in memory, array mail, a synchronous queue, and array-backed cache/session stores from `campusdesk/phpunit.xml`. A MySQL service is therefore not required for the current unit and feature suite.
 
@@ -463,6 +471,8 @@ Frontend job:
 5. runs `vue-tsc --noEmit` through `npm run typecheck`;
 6. runs Vitest; and
 7. produces the Vite build as a compile check; the API URL is supplied only by the image build recipe.
+
+An additional job, `security-scan-helper`, runs the Python unit tests for the scheduled scan helper (`python3 -m unittest discover -s .github/scripts/security_scan/tests`). Suite sizes at the 4 December 2026 review: 233 backend tests with 1,171 assertions, 28 frontend test files with 230 tests, and 46 tests for the scan helper.
 
 ### Staging configuration gate
 
@@ -484,7 +494,8 @@ The image build exists once in [.github/workflows/build-images.yml](../.github/w
 For pull requests and manual non-push runs, `validate-images` calls it with `push: false`:
 
 - both images are built locally as `campusdesk-backend:ci` and `campusdesk-frontend:ci`;
-- each image is smoke-tested in a container (`/up` for Laravel, `/` for Nginx); and
+- each image is smoke-tested in a container (`/up` for Laravel, `/` for Nginx);
+- both images are scanned with Trivy at `CRITICAL,HIGH` (`ignore-unfixed`), and the reports are uploaded as `pr-scan-backend` and `pr-scan-frontend` with 7-day retention; a finding fails the run, so a pull request cannot merge with a base-image finding (added 3 December 2026); and
 - neither image is pushed, and no AWS or OIDC access is used.
 
 For a push to `development`, `publish-images` calls it with `push: true`:
@@ -543,7 +554,7 @@ The deployment summary uses only values from verified step and host outputs: the
 
 PR A verified 25 November 2026 on `099e16`: `/api/version` returned the SHA built `2026-11-25T15:29:50+01:00`; `config.js` and the SPA meta matched; the summary showed the runtime/frontend identity; the record verified.
 
-A separate Trivy `scan-release` job scans both published index digests before `release-manifest`. Its table and SARIF reports are the `release-scan-<sha>` artifact; the manifest records `scan.status` and `scan.report_artifact`; the host reads the manifest and records `scan_status`; releases published before the scan are `not-recorded` for rollback.
+A separate Trivy `scan-release` job scans both published index digests before `release-manifest`. Its table and SARIF reports are the `release-scan-<sha>` artifact; the manifest records `scan.status` and `scan.report_artifact`; the host reads the manifest and records `scan_status`; releases published before the scan are `not-recorded` for rollback. Since 3 December 2026 the same CRITICAL/HIGH gate also runs on the images a pull request builds (`validate-images` passes `scan: true`), so a base-image finding fails the pull request before merge rather than the `development` push that follows it; the scheduled scan in `security-scan.yml` remains a separate, non-gating alert channel.
 
 Phase 5 closed 26 November 2026: `67ea352` deployed; the release scan and host scan reported `passed`; `/api/version`, the SPA meta, and `release.json` (`scan_status=passed`) matched; the negative mismatch test and rollback were exercised; `VITE_REVERB_APP_KEY` was deleted; the stale Vite entry was folded into the resolved history.
 
@@ -659,7 +670,7 @@ The EC2 instance profile role is `CampusDeskEc2Runtime`. Its trust relationship 
 - `ecr:GetAuthorizationToken` on `*`; and
 - `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, and `ecr:GetDownloadUrlForLayer` on only the exact backend and frontend repository ARNs.
 
-The runtime role also has the AWS-managed `AmazonSSMManagedInstanceCore` policy so the SSM Agent can register the instance and receive commands. The node was verified `Online` in Systems Manager Fleet Manager in `eu-north-1`. The role still cannot upload ECR layers, call `PutImage`, or alter registry content. The Phase 1 PR C host script uses `ssm:PutParameter` on `/campusdesk/staging/last-deployed-sha`; `AmazonSSMManagedInstanceCore` does not grant `PutParameter`, and the scoped `CampusDeskStagingLastDeployedWriter` policy is attached. The policy simulator reports two allowing statements for that parameter, so inspect the other identity policies (notably `CampusDeskStagingRecovery`) for a broad grant and tighten it if present. This separation limits what a compromised application host could do to other consumers of the registry.
+The runtime role also has the AWS-managed `AmazonSSMManagedInstanceCore` policy so the SSM Agent can register the instance and receive commands. The node was verified `Online` in Systems Manager Fleet Manager in `eu-north-1`. The role still cannot upload ECR layers, call `PutImage`, or alter registry content. The Phase 1 PR C host script uses `ssm:PutParameter` on `/campusdesk/staging/last-deployed-sha`; `AmazonSSMManagedInstanceCore` does not grant `PutParameter`, and the scoped `CampusDeskStagingLastDeployedWriter` policy is attached. The policy simulator reports two allowing statements for that parameter, so inspect the other identity policies for a broad `PutParameter` grant and tighten it if present; the tracked recovery policy in `ops/staging/aws/backup-infrastructure.yaml` grants only S3, KMS, SNS, and `CampusDesk/Backup` CloudWatch permissions. This separation limits what a compromised application host could do to other consumers of the registry.
 
 ### GitHub OIDC deployment role
 
@@ -827,12 +838,31 @@ This policy means deployment fails immediately if the selected digest has not al
 - uses `SIGTERM`; and
 - has a 70-second grace period for jobs with a 60-second timeout.
 
+`realtime-worker`:
+
+- uses exactly the same backend digest;
+- runs `php artisan queue:work database --queue=realtime --sleep=1 --timeout=30 -v`;
+- shares configuration and attachments with the backend;
+- uses `SIGTERM` with a 35-second grace period, longer than its 30-second job timeout.
+
+`reverb`:
+
+- uses exactly the same backend digest;
+- runs `php artisan reverb:start --host=0.0.0.0 --port=8085` and receives the shared `REVERB_*` environment;
+- depends on database health, publishes no host port, and uses `SIGTERM` with a 15-second grace period.
+
+`scheduler`:
+
+- uses exactly the same backend digest;
+- runs `php artisan schedule:work`;
+- depends on database health, publishes no host port, and uses `SIGTERM` with a 15-second grace period.
+
 `attachments-init`:
 
 - uses the selected backend image but runs only a fixed root-owned initialization command;
 - has no network access and exits after initializing the shared volume;
 - ensures `/var/www/html/storage/app/private/attachments` is owned by `www-data:www-data` with mode `0750`; and
-- must complete successfully before either backend or worker starts.
+- must complete successfully before backend, worker, or realtime-worker starts.
 
 This initializer was added after functional testing showed Laravel upload writes returning `false`: the original named-volume mount was `root:root` mode `0755`, while Apache handled HTTP uploads as `www-data`. The failure was silently persisted as `file_path = 0`, and authorized downloads consequently returned HTTP `404`.
 
@@ -841,7 +871,7 @@ This initializer was added after functional testing showed Laravel upload writes
 - serves the built Vue SPA through Nginx;
 - proxies `/api/` to the Compose service name `backend`;
 - binds host port 8080 only on `127.0.0.1`; and
-- waits for the backend health check on initial startup.
+- waits for the backend health check and for Reverb to start on initial startup.
 
 All services use Docker's `local` logging driver with a 10 MiB maximum file size and three retained files.
 
@@ -920,7 +950,7 @@ The 9 October 2026 implementation adds:
 - a staging-only non-echoing retained-persona password command; and
 - a staging-only count-only bulk remediation command that aborts on a matching Super Admin and requires confirmation before apply.
 
-The full backend suite passes with 71 tests and 457 assertions. The release was deployed to staging on 9 October 2026. Three retained role personas received separate stored credentials and remained enabled. The approved bulk operation then disabled and replaced the credentials of 618 remaining accounts: 540 students, 9 ordinary staff members, 69 department administrators, and no Super Admins. The second dry run returned zero; the disabled-account and remediation-action counts both returned 618; retained-persona role checks and application health passed.
+At that release the full backend suite passed with 71 tests and 457 assertions. The release was deployed to staging on 9 October 2026. Three retained role personas received separate stored credentials and remained enabled. The approved bulk operation then disabled and replaced the credentials of 618 remaining accounts: 540 students, 9 ordinary staff members, 69 department administrators, and no Super Admins. The second dry run returned zero; the disabled-account and remediation-action counts both returned 618; retained-persona role checks and application health passed.
 
 Follow [STAGING_CREDENTIAL_REMEDIATION.md](STAGING_CREDENTIAL_REMEDIATION.md) exactly after any future seed or pre-remediation restore. Never add real user IDs, emails, passwords, reset tokens, bearer tokens, environment values, or command transcripts containing them to this document or to Git history.
 
@@ -1255,7 +1285,7 @@ The accepted objectives remain a 12-hour RPO and one-hour RTO. The isolated rest
 - Interactive Session Manager opens through Run As as the restricted `campusdesk-operator`, and the legacy `ssm-user` sudo grant has been removed; the root-owned rollback copy is intentionally retained pending a separate SSH-removal and rollback-retention decision.
 - Session Manager shell logs use CloudWatch Logs default server-side encryption rather than a customer-managed KMS key, and no additional customer-managed KMS encryption is configured for the session data channel.
 - Secrets remain in a host file rather than AWS Systems Manager Parameter Store or Secrets Manager.
-- No image-signing, SBOM, or enforced vulnerability gate has been implemented.
+- Images are not signed and no signature verification is enforced; SPDX SBOMs and SLSA provenance attestations are generated, and the Trivy CRITICAL/HIGH gate runs on pull-request builds and before the release manifest is written.
 - Third-party GitHub Actions use version tags rather than reviewed full commit SHAs.
 
 ### Availability and recovery
@@ -1278,7 +1308,7 @@ The accepted objectives remain a 12-hour RPO and one-hour RTO. The isolated rest
 - On a host or Docker daemon restart, the worker can briefly restart with a database connection error before MySQL is ready; it currently recovers through its restart policy.
 - Mail currently uses the `log` driver rather than a real staging SMTP provider.
 - The Laravel `/up` health check proves HTTP application startup but does not directly query MySQL.
-- ECR lifecycle/retention policy and automatic scanning status have not been documented.
+- ECR lifecycle/retention policy and the status of ECR-native scan-on-push have not been documented.
 
 ## Immediate verification for the next operator
 
@@ -1292,14 +1322,16 @@ Get-Content .github\workflows\ci.yml
 Get-Content compose.staging.yaml
 ```
 
-Expected account-security commit sequence at this review:
+At this review (4 December 2026) the `development` tip is `4bd4f26`, the 3 December 2026 merge of PR #125 (`fix/security-scan-noise`) that added the pull-request image scan and subject-level scan issues.
+
+Historical account-security commit sequence from the 9 October 2026 deployment:
 
 - `8fdb14f Remove dead request-stage queue branch`;
 - `9abfa49 Add account disabling and staging credential remediation`;
 - `0d4b219 Add Super Admin account state controls`; and
 - `3cca26e Document account security and staging remediation`.
 
-The runtime evidence confirms that the account-security commands and database changes from this sequence reached staging. Keep the exact deployed release SHA and image references in the approved private operations record. Review the active branch and working tree rather than assuming a fixed current HEAD, and continue to merge future changes through the normal reviewed path into `development` before deployment.
+The runtime evidence confirms that the account-security commands and database changes from that sequence reached staging. Keep the exact deployed release SHA and image references in the approved private operations record. Review the active branch and working tree rather than assuming a fixed current HEAD, and continue to merge future changes through the normal reviewed path into `development` before deployment.
 
 An unrelated zero-byte file named `tatus --short` was present at repository root during the 2 October documentation audit. It is not part of CampusDesk and must be inspected by the operator before deletion or inclusion; broad `git add .` commands should be avoided.
 
@@ -1361,7 +1393,7 @@ The manually approved SSM deployment workflow is implemented and verified. Its n
 
 ### Priority 4: prepare for controlled public staging access
 
-Before opening the application beyond the SSH tunnel:
+Before opening the application beyond the loopback port forward:
 
 1. establish a stable address and DNS strategy;
 2. add TLS termination and automatic certificate renewal;
@@ -1379,8 +1411,8 @@ Before opening the application beyond the SSH tunnel:
 - Add workflow concurrency to cancel superseded PR runs where appropriate.
 - Evaluate dependency caching without weakening lock-file reproducibility.
 - Pin third-party actions to reviewed commit SHAs.
-- Add ECR lifecycle rules and vulnerability scanning policy.
-- Generate SBOMs and evaluate image signing/provenance.
+- Add ECR lifecycle rules and document whether ECR-native scan-on-push is enabled.
+- Evaluate image signing; SPDX SBOMs and SLSA provenance are already generated and attested.
 
 ## Do not assume these are complete
 

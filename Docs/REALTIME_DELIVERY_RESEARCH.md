@@ -1,8 +1,20 @@
 # CampusDesk — Realtime Delivery Research
 
-**Last reviewed:** 21 October 2026  
-**Framework target:** Laravel 12.x  
+**Last reviewed:** 4 December 2026  
+**Research date:** 21 October 2026  
+**Framework now:** Laravel 13.44.1 (the findings below were validated against the
+Laravel 12.x documentation current in October 2026; the linked pages are those research
+citations, not a claim about the 13.x docs)  
 **Status:** **Implemented, verified, and operational.** The transactional outbox pattern, Laravel Reverb broadcasting, dedicated `realtime` queue worker, `realtime:reconcile` scheduler, private channel authorization, and frontend Laravel Echo invalidation subscription have all been fully implemented, tested, and surgically refactored end to end.
+
+## How to read this note
+
+This is a research record from 21 October 2026, not a fresh recommendation. Sections 1–8
+preserve the findings and the decisions they led to. Notes marked **Current behaviour
+(verified 4 December 2026)** record where the shipped code differs from the proposal; the
+two areas are the browser envelope (section 5) and the reconcile command's schedule and
+recovery scope (section 4). Test counts and framework versions at the end of the document
+have been refreshed to the 4 December 2026 baseline.
 
 ## Scope
 
@@ -66,7 +78,7 @@ callback reports, but does not rethrow, an enqueue failure: Laravel runs these
 callbacks after the database commit, so surfacing that failure as an HTTP error
 would tell the caller the mutation failed even though it was committed. The
 reconciler is the durability backstop for this best-effort fast path.
-[Laravel 12.56 transaction callback source](https://github.com/laravel/framework/blob/dac16d424b59debb2273910dde88eb7050a2a709/src/Illuminate/Database/Concerns/ManagesTransactions.php#L49-L74)
+[Laravel 12.x transaction callback source](https://github.com/laravel/framework/blob/dac16d424b59debb2273910dde88eb7050a2a709/src/Illuminate/Database/Concerns/ManagesTransactions.php#L49-L74)
 
 There is still a small failure window between the lifecycle commit and creation
 of the queue row. The scheduled reconciler closes that gap; it guarantees durable publication.
@@ -131,11 +143,18 @@ available if the scheduler later runs on multiple hosts. [Schedule frequencies](
 [running the scheduler](https://laravel.com/docs/12.x/scheduling#running-the-scheduler),
 [overlap and single-server locks](https://laravel.com/docs/12.x/scheduling#preventing-task-overlaps)
 
-The `realtime:reconcile` command runs with `withoutOverlapping()`. It enqueues
-pending events and recovers any stranded in-progress rows, while ignoring
-published or manually failed rows.
+The `realtime:reconcile` command runs with `withoutOverlapping()`. The research design had it
+enqueue pending events and recover any stranded in-progress rows, while ignoring published or
+manually failed rows; the shipped command implements the pending half.
 
 This runs via a dedicated scheduler process in the Compose topology (`scheduler`).
+
+**Current behaviour (verified 4 December 2026):** `routes/console.php` schedules
+`realtime:reconcile` **every minute**, not every five minutes. The five-minute cadence in the
+research notes is the general Laravel option that was evaluated, and `payments:reconcile-pending`
+is the command currently on `everyFiveMinutes()`. The shipped command enqueues rows whose
+`delivery_status` is `pending`; it ignores `published` and manually `failed` rows, and the
+table has no separate in-progress state to recover.
 
 ### 5. Publish synchronously *inside* the queued delivery job
 
@@ -149,25 +168,27 @@ The outbox delivery job is already the asynchronous boundary. The concrete
 logical channel names to `PrivateChannel` instances and using one
 generic wire event name, `request.event`. [Laravel broadcaster interface](https://api.com/docs/12.x/Illuminate/Contracts/Broadcasting/Broadcaster.html)
 
-The browser envelope is an invalidation signal:
+The browser envelope is an invalidation signal. **Current behaviour (verified 4 December
+2026)** — the shipped `RequestEventDelivery::publish()` emits the stable envelope with a
+nested `payload`, and the event names are `request.created`, `request.status_changed` and
+`request_stage.claimed`; the flat `current_status` / `target_*` fields in the original
+proposal are not on the wire:
 
 ```json
 {
   "event_id": "event-uuid",
-  "event_name": "request.status_updated",
+  "event_name": "request.status_changed",
   "schema_version": 1,
-  "aggregate_sequence": 2,
-  "occurred_at": "2026-10-21T14:30:00Z",
   "request_id": 12,
-  "student_id": 45,
-  "current_status": "in_review",
-  "current_stage_id": 3,
-  "current_department_id": 2,
-  "target_department_ids": [2],
-  "target_user_ids": [45, 18],
-  "reason": "Stage claimed by staff"
+  "aggregate_sequence": 2,
+  "occurred_at": "2026-12-04T14:30:00Z",
+  "payload": { "request_id": 12 }
 }
 ```
+
+`request_stage.claimed` additionally carries `request_stage_id` in `payload`. Audience
+targets live in the `request_events.audiences` column and are used to choose channels; they
+are not repeated on the wire.
 
 Request descriptions, notes, attachment metadata, tokens, and PII are strictly
 excluded from the wire payload. REST endpoints remain authoritative; a connected client refetches
@@ -216,7 +237,7 @@ channel subscription, event deduplication, and high-watermark ordering:
 
 ## Implementation & Verification Summary
 
-All five planned TDD slices were implemented, verified, and surgically refactored:
+All six planned TDD slices were implemented, verified, and surgically refactored:
 1. **After-commit fast path:** Outbox writing inside DB transactions with after-commit `PublishRequestEvent` dispatch.
 2. **Reliability increments:** Unique job locks, bounded retries, exponential backoff, and scheduled `realtime:reconcile` recovery.
 3. **Reverb broadcaster adapter and authorization:** Sanctum Bearer token channel authorization for `users.{id}` and `departments.{id}`.
@@ -224,8 +245,12 @@ All five planned TDD slices were implemented, verified, and surgically refactore
 5. **Frontend seam & deduplication:** Clean, type-safe Echo client in `Frontend/src/services/` driving invalidation and refetch.
 6. **Surgical Audit:** Unified error formatting, deduplicated sequence calculations, streamlined queries, and zero TypeScript/ESLint warnings.
 
-**Quality gates passing 100%:**
-- 111 PHPUnit feature tests / 592 assertions across 23 test suites.
-- 155 Vitest unit tests across 18 test files.
-- 0 ESLint errors and warnings, 0 TypeScript errors.
-- Clean Vite production build.
+**Quality gates — verified 4 December 2026:**
+- 233 PHPUnit tests / 1,171 assertions on the backend.
+- 230 Vitest tests across 28 test files on the frontend.
+- 0 ESLint errors and warnings, 0 TypeScript errors and a clean Vite production build were
+  recorded at the 21 October 2026 review; they were not re-run for this documentation pass.
+
+**Quality gates at the 21 October 2026 review:** 111 PHPUnit feature tests / 592 assertions
+across 23 test suites; 155 Vitest unit tests across 18 test files; 0 ESLint errors and
+warnings, 0 TypeScript errors; clean Vite production build.

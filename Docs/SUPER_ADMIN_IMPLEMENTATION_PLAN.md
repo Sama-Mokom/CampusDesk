@@ -1,6 +1,6 @@
 # Super Admin dashboard — implementation plan
 
-**Status:** Historical implementation plan. The backend shipped in September 2026 and the routed frontend is now merged into `development`. Statements below are preserved as planning context and may describe the pre-implementation architecture; use [API.md](API.md), [FEATURES.md](FEATURES.md), [UI_UX.md](UI_UX.md), and source code for the current contract. Remaining verification work is recorded in [TESTING.md](TESTING.md).
+**Status:** Historical implementation plan, verified against the shipped code on 4 December 2026. The backend shipped in September 2026 and the routed frontend is now merged into `development`. Statements below are preserved as planning context and may describe the pre-implementation architecture; use [API.md](API.md), [FEATURES.md](FEATURES.md), [UI_UX.md](UI_UX.md), and source code for the current contract. Coverage for the shipped admin API is recorded in [TESTING.md](TESTING.md).
 
 ## Scope and settled decisions
 
@@ -11,6 +11,35 @@ The original scope was protected CRUD for faculties, departments, programmes, re
 3. Create users as either students or staff and edit within the same role. No role conversion. Elevate or demote staff through a dedicated endpoint. Reject deletion or demotion of the signed-in administrator and of the last Super Admin.
 4. The audit log in this task is the request/stage status history in `status_history`. A separate table for Admin CRUD and elevation activity is deferred as roadmap task 9. Do not imply the status log covers those actions.
 5. All list endpoints use server-side pagination and filtering; all writes use validated allow-listed input. Passwords and token values never appear in admin responses.
+
+## What actually shipped (verified 4 December 2026)
+
+- **Backend routes:** the `/api/admin` group (`auth:sanctum`, `active_account`,
+  `super_admin`, `throttle:60,1`) has CRUD for `faculties`, `departments`, `programmes` and
+  `request-types`; user index/store/show/update/destroy plus `admin-level`, `disable` and
+  `enable`; `stats`; `requests` and `requests/{request}`; `audit-log`;
+  `administrative-actions`; and `PATCH requests/{request}/pickup-office`
+  (`campusdesk/routes/api.php`).
+- **Audit split:** `GET /api/admin/audit-log` still reads only `status_history`
+  (`AdminOverviewController::audit`), matching principle 4. However, the separate
+  `administrative_actions` table **did ship** (migration `2026_10_08_000002`) and is written by
+  user password rotation and disable/enable actions, and by pickup re-pointing.
+  `AdministrativeActionController` exposes it at `GET /api/admin/administrative-actions`. The
+  admin UI's "Status history" page still shows only `status_history`, and the table does not
+  cover reference-data CRUD or elevation, so the deferred item is partly closed: the table and
+  a read endpoint exist, but they are neither complete for all admin edits nor surfaced in the
+  UI.
+- **Frontend:** `Frontend/src/views/SuperAdminView.vue` is a `RouterView` shell; the pages are
+  `AdminOverviewPage.vue`, `AdminRequestsPage.vue`, `AdminUsersPage.vue`,
+  `AdminReferencesPage.vue` and `AdminHistoryPage.vue` under `Frontend/src/views/admin/`.
+  `AdminDashboard.vue` no longer exists.
+- **Users:** elevation is `PATCH /users/{user}/admin-level` with `null`, `dept_admin` or
+  `super_admin`; a change revokes the target's Sanctum tokens, and `dept_admin` requires a
+  primary department. Elevation itself is not written to `administrative_actions`;
+  `disable`/`enable` (which are audited) and the last-active-Super-Admin guard shipped after
+  this plan (October 2026) and are not described below.
+- **Programmes and departments:** `(code, department_id, degree_type)` uniqueness, the derived
+  programme `faculty_id`, and the department `academic|records|admin` type are as planned.
 
 ## Architecture at the time of planning
 

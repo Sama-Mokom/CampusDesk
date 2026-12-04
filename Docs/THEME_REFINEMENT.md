@@ -1,10 +1,10 @@
 # CampusDesk — Dark Theme Refinement and Notification Inbox Improvements
 
-**Last reviewed:** 18 November 2026
+**Last reviewed:** 4 December 2026
 
-**Branch:** `fix/theme-ui-followups` (created from `development`)
+**Branch:** `fix/theme-ui-followups` (created from `development`; merged into `development` by PR #27 at `a73ec77` on 18 November 2026)
 
-**Status:** ✅ Implemented and verified on the branch. Not yet merged into `development`.
+**Status:** ✅ Implemented, verified on the branch and merged into `development`.
 
 This is the implementation record for the frontend-only theme consolidation and notification-inbox work completed on 17–18 November 2026. The formal decisions are recorded as [ADR-14, ADR-15 and ADR-16](DECISIONS.md); the current design-system contract is [UI_UX.md](UI_UX.md). No backend, API, database, permission or deployment files were changed.
 
@@ -273,7 +273,7 @@ Every other screen was swept to the same tokens: login, registration, student ov
 
 ## Verification record
 
-### Automated gates
+### Automated gates (18 November 2026, branch state)
 
 | Check | Result |
 |---|---|
@@ -284,6 +284,8 @@ Every other screen was swept to the same tokens: login, registration, student ov
 | `git diff --check` | Clean |
 
 The suite grew from 189 tests / 24 files at the start of the work to 209 tests / 25 files. New coverage includes badge/callout tone classes and status mappings (`BadgeTones.spec.ts`), plus notification mark-all success, partial-failure and rollback behaviour (`NotificationBell.spec.ts`).
+
+**Current state (4 December 2026):** the branch is merged, and the frontend suite now has 28 spec files / 230 tests passing. The 18 November figures above remain the verification record for this work; no new theme-specific gates were run for this review.
 
 ### Contrast
 
@@ -350,7 +352,7 @@ Result: **0 violations** in every run. Remaining “incomplete” colour-contras
 | `Frontend/src/style.css` | Full light/dark token set, base layer, native controls, scrollbars, focus rules, shared component classes. |
 | `Frontend/tailwind.config.js` | Semantic aliases for surfaces, borders, text, accent-soft, inverse chrome, status and danger tokens. |
 | `Frontend/tailwind.config.ts` | Re-exports the JS config so it cannot drift. |
-| `Frontend/index.html` | Dark `theme-color` meta aligned to `#020617`; pre-paint theme script retained. |
+| `Frontend/index.html` | Pre-paint theme script retained; it switches the `theme-color` meta to `#020617` in dark mode (the static default is `#f8fafc`). |
 | `Frontend/src/composables/useTheme.ts` | Typed legacy media listener, meta constants, shared theme application. |
 | `Frontend/src/composables/__tests__/useTheme.spec.ts` | Updated meta-colour expectation. |
 
@@ -422,8 +424,9 @@ Result: **0 violations** in every run. Remaining “incomplete” colour-contras
 | `d096046` | 17 Nov 2026 | Use the purple tone for fast-tier fee chips. |
 | `610f6fc` | 18 Nov 2026 | Restore badge tone emission, opaque menus, scoped-style hardening and clean section borders. |
 | `1a11dff` | 18 Nov 2026 | Distinguish unread notifications and add Mark all read. |
+| `a73ec77` | 18 Nov 2026 | Merge PR #27 (`fix/theme-ui-followups`) into `development`. |
 
-Phases 1–2 share one stylesheet change, and Phases 4–5 share the screen/toggle sweep, so they are recorded as combined commits to keep every commit buildable.
+Phases 1–2 share one stylesheet change, and Phases 4–5 share the screen/toggle sweep, so they are recorded as combined commits to keep every commit buildable. PR #27 merged the branch at `a73ec77`; the implementation commits above remain the branch history.
 
 ## Related documentation
 

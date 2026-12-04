@@ -1,6 +1,6 @@
 # Statement of Intent — Pickup Receipts
 
-**Status:** Confirmed
+**Status:** Confirmed; implemented 28 November 2026; re-verified against the shipped code 4 December 2026
 **Confirmed:** 27 November 2026
 **Feature owner:** Nkeng Sama Mokom
 **Downstream spec:** [SPEC_PICKUP_RECEIPTS.md](../SPEC_PICKUP_RECEIPTS.md)
@@ -26,9 +26,12 @@ every release is attributable to a staff member, a request, and a timestamp.
 
 ## Why now
 
-`collected` is currently student self-attestation (`PATCH /api/requests/{request}/collect`).
-The system records no handover at all, so any student can present themselves at a counter
-and claim any ready document, and afterwards nothing can contradict them.
+When this intent was confirmed on 27 November 2026, `collected` was student
+self-attestation (`PATCH /api/requests/{request}/collect`). The system recorded no handover
+at all, so any student could present themselves at a counter and claim any ready document,
+and afterwards nothing could contradict them. That endpoint was removed in the shipped
+implementation (28 November 2026); this section records why the feature was commissioned,
+not current behaviour.
 
 ## Success
 
@@ -65,13 +68,20 @@ printing.
 | 9 | Audit record = **actor + request + timestamp**; "handed to" is optional free text, not required |
 | 10 | **Strict counter rule**: no code, no handover, no matricule search for pickup staff; override requires an admin and a written reason, and is logged |
 | 11 | **Read-only "Awaiting pickup" list** scoped to the pickup department: document + matricule + age in days, sorted oldest-first, aged rows flagged; **no release action** for ordinary staff |
-| 12 | **Strictly monotonic**: nothing but handover removes a request from the list; no expiry, no abandonment in V1 |
+| 12 | **Strictly monotonic** (shipped with one admin exception): nothing but handover removes a request from the awaiting list, except a Super Admin re-pointing the collection office, which moves the row to the new office's list; no expiry, no abandonment in V1 |
 | 13 | PDF is a **permanent record**, reachable after collection; official header + office-stamp block; no signature line |
 | 14 | **`collection_instructions`** free text on `request_types`, printed on the receipt and shown on the request page |
 | 15 | Delivery: in-app notification, ready email **with the PDF attached**, permanent Download action on the request page |
 | 16 | **Format: A5 default, A4 selectable, A6 optional, thermal out**; emailed PDF fixed at A5; one template with a page-size parameter |
 | 17 | **Existing data**: backfill mints receipts for requests already `ready`; already-`collected` requests get **no** retroactive receipt |
-| 18 | **Re-pointing** a request's pickup office notifies the student and both departments; the PDF renders the new office live; an old printout naming the old office will not scan at the new one |
+| 18 | **Re-pointing** a request's pickup office notifies the student and records the change (actor, before/after office, reason) in `administrative_actions`; no department notification was implemented, and the PDF renders the new office live; an old printout naming the old office will not resolve in the lookup at the new one |
+
+## Verification note
+
+Re-read against the shipped controllers, services, models, migrations and routes on
+4 December 2026. Decisions 12 and 18 carry inline corrections for two points where the
+confirmed wording did not survive implementation; the rest match. Decisions deliberately not
+built in V1 are recorded in the out-of-scope list above, not silently dropped.
 
 ## Note on the printed artifact
 

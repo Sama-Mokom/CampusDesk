@@ -1,6 +1,6 @@
 # Creating Staff Test Users with Tinker
 
-**Last reviewed:** 7 October 2026
+**Last reviewed:** 4 December 2026
 
 Staff accounts are deliberately not creatable through public HTTP routes. This guide is the supported development-only path for creating accounts to test the staff, department-admin, and super-admin experiences.
 
@@ -18,7 +18,9 @@ The terms used by the application are:
 | Department admin | `staff` | `dept_admin` | Make its administered department primary |
 | Super admin | `staff` | `super_admin` | Optional for the current admin-only routes; useful when also testing staff queues |
 
-The factory creates the `StaffProfile` and a unique `STAFF-XXXXXX` identifier automatically. Department membership is a separate many-to-many assignment; without it, a staff member has no department queue.
+The factory creates the `StaffProfile` and a unique `STAFF-XXXXXX` identifier automatically. `staff_profiles.admin_level` is nullable and accepts only `dept_admin` or `super_admin`, so plain staff is `null`. Department membership is a separate many-to-many assignment; without it, a staff member has no department queue.
+
+After `php artisan migrate:fresh --seed`, the seeded staff start as plain staff; `DepartmentStaffSeeder` promotes exactly one primary per department to `dept_admin`. Seeded accounts never include a Super Admin.
 
 ## 1. Find the department(s) first
 
@@ -39,15 +41,15 @@ Department::query()
         'type' => $department->type,
     ]);
 
-// Replace CS with the chosen department code. firstOrFail() prevents a silent bad assignment.
-$department = Department::where('code', 'CS')->firstOrFail();
+// Replace CSC with the chosen department code. firstOrFail() prevents a silent bad assignment.
+$department = Department::where('code', 'CSC')->firstOrFail();
 ```
 
 For names that are not unique, add the faculty or select by the displayed ID:
 
 ```php
-$department = Department::where('name', 'Computer Science')
-    ->whereHas('faculty', fn ($query) => $query->where('code', 'FET'))
+$department = Department::where('name', 'COMPUTER SCIENCE')
+    ->whereHas('faculty', fn ($query) => $query->where('code', 'FS'))
     ->firstOrFail();
 
 // Or: $department = Department::findOrFail(12);
@@ -125,7 +127,7 @@ This one block accepts the three supported levels and safely validates the depar
 use App\Models\Department;
 use App\Models\User;
 
-$departmentCode = 'CS';
+$departmentCode = 'CSC';
 $name = 'Manual Test User';
 $email = 'manual-test@example.test'; // Must be unique.
 $password = 'TestPassword123!';
@@ -156,7 +158,7 @@ Use `syncWithoutDetaching()` to add or update memberships without removing the a
 
 ```php
 // Add secondary memberships. Replace the codes as needed.
-$extraDepartments = Department::whereIn('code', ['CS', 'CE'])->pluck('id');
+$extraDepartments = Department::whereIn('code', ['CSC', 'CEN'])->pluck('id');
 
 $user->staffProfile->departments()->syncWithoutDetaching(
     $extraDepartments->mapWithKeys(fn ($id) => [$id => ['is_primary' => false]])->all()
@@ -196,7 +198,7 @@ $user->delete();
 
 Log in through the normal UI or `POST /api/login` using the email and password selected above. The frontend routes plain staff to `/staff`, department admins to `/dept-admin`, and super admins to `/admin`.
 
-Current scope note: staff claim and resolve, primary-department administration, and Super Admin management are implemented through their protected HTTP routes. Super Admin accounts are intentionally not seeded.
+Current scope note: staff claim and resolve, the pickup counter (lookup and handover, with collection-office override and Super Admin repointing), primary-department administration, and Super Admin management are implemented through their protected HTTP routes. **Super Admin accounts are intentionally not seeded** — create them only with the recipe above.
 
 ## Common failures
 
@@ -206,4 +208,5 @@ Current scope note: staff claim and resolve, primary-department administration, 
 | Duplicate email error | Choose a new `@example.test` address or find and reuse/delete the existing test account. |
 | Login succeeds but no staff queue appears | Confirm `role` is `staff` and the profile is attached to the stage's department. |
 | The wrong dashboard opens | Confirm `staff_profiles.admin_level`: `null`, `dept_admin`, or `super_admin`. |
+| A request is missing from the claimable queue | It may still be `awaiting_payment` | Complete or simulate the fee payment; unpaid requests are hidden from staff queues and cannot be claimed. |
 | A staff member cannot claim a stage | They must belong to that stage's department; later stages also require the preceding stage to be approved. |

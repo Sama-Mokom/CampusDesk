@@ -1,6 +1,6 @@
 # CampusDesk — Error Handling & Sanitization Convention
 
-**Last reviewed:** 26 October 2026  
+**Last reviewed:** 4 December 2026  
 **Status:** Active Convention  
 **Applicability:** Full-stack (Laravel backend & Vue 3 frontend)
 
@@ -12,14 +12,14 @@
    * Sensitive infrastructure details, database schemas, table names, hostnames, ports, SQL queries, file system paths, and stack traces must **never** be transmitted in API responses or displayed in the UI.
 2. **User-Friendly UI vs. Developer Console**:
    * **In the UI**: Render clean, polite, human-oriented, and actionable messages (e.g. *"Your requests could not be loaded. Please try again."*).
-   * **In the Console (`console.error`)**: Always log full technical context (HTTP status, endpoint URL, HTTP method, response payload, and error stack) for debugging in DevTools.
+   * **In the Console (`console.error`)**: Always log full technical context (HTTP status, endpoint URL, HTTP method, response payload, and the error object, including its stack when present) for debugging in DevTools.
    * **In Backend Logs (`laravel.log`)**: Always record full exception traces with query context via Laravel's `report()` pipeline.
 3. **Zero Code Duplication**:
    * Do not write custom error-parsing logic, regex matching, or `err.response?.data?.message` extractions inside components or composables. All error handling must funnel through the centralized utility.
 
 ---
 
-## 2. Backend Convention (Laravel 12)
+## 2. Backend Convention (Laravel 13)
 
 ### Global Exception Pipeline (`campusdesk/bootstrap/app.php`)
 
@@ -63,12 +63,13 @@ All unhandled exceptions on API routes (`api/*` or requests expecting JSON) are 
   Use Laravel Form Requests (e.g. `StoreRequestRequest`) or `$request->validate()`. Laravel automatically produces:
   ```json
   {
-    "message": "The given data was invalid.",
+    "message": "The matricule has already been taken.",
     "errors": {
-      "field_name": ["Specific validation error message."]
+      "matricule": ["The matricule has already been taken."]
     }
   }
   ```
+  `message` is Laravel's summary of the first validation error (with an `(and N more errors)` suffix when others follow); the machine-readable per-field list is under `errors`.
 * **Domain / Business Rule Violations**:
   Use `abort(statusCode, 'User-facing explanation')` or throw `HttpException` with an intentional message:
   ```php
@@ -189,8 +190,8 @@ function errorMessage(error: unknown) {
 
 Existing composable helpers have been unified to delegate directly to `parseApiError`:
 
-* `studentApiMessage(cause, fallback)` in [`src/composables/useStudentRequests.ts`](file:///c:/Users/samam/OneDrive/Desktop/CampusDesk/Frontend/src/composables/useStudentRequests.ts)
-* `message(e, fallback?)` in [`src/composables/admin/shared.ts`](file:///c:/Users/samam/OneDrive/Desktop/CampusDesk/Frontend/src/composables/admin/shared.ts)
+* `studentApiMessage(cause, fallback)` in [`Frontend/src/composables/useStudentRequests.ts`](../Frontend/src/composables/useStudentRequests.ts)
+* `message(e, fallback?)` in [`Frontend/src/composables/admin/shared.ts`](../Frontend/src/composables/admin/shared.ts)
 
 When creating new composables or views, import `parseApiError` from `@/utils/error`.
 
@@ -203,9 +204,9 @@ When creating new composables or views, import `parseApiError` from `@/utils/err
   - Valid requests return expected JSON shapes.
   - Invalid requests return 422 with validation errors.
   - Permission denials return 403.
-  - Server/database failures do not expose SQL statements or stack traces (see [`tests/Feature/ApiExceptionHandlingTest.php`](file:///c:/Users/samam/OneDrive/Desktop/CampusDesk/campusdesk/tests/Feature/ApiExceptionHandlingTest.php)).
+  - Server/database failures do not expose SQL statements or stack traces (see [`campusdesk/tests/Feature/ApiExceptionHandlingTest.php`](../campusdesk/tests/Feature/ApiExceptionHandlingTest.php)).
 * **Frontend**:
-  Every view or composable handling API requests must have unit tests in `Frontend/src/components/__tests__/` verifying that:
+  Every view or composable handling API requests must have unit tests in a co-located `__tests__/` directory (for example [`Frontend/src/utils/__tests__/error.spec.ts`](../Frontend/src/utils/__tests__/error.spec.ts)) verifying that:
   - Error states render the user-friendly message in the alert element (`[role="alert"]`).
   - Validation errors from the API are presented cleanly.
   - Technical and 500 error mocks do not break the UI.

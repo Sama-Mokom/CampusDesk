@@ -29,7 +29,7 @@ This timeline records how CampusDesk progressed from an observed university-serv
 ## Phase 2: Laravel Project Setup
 
 - Initial environment: Windows, XAMPP, VS Code, and MySQL via phpMyAdmin.
-- `composer create-project laravel/laravel campusdesk` — Laravel project created (originally installed as Laravel 11, later upgraded to Laravel 12 per `composer.json`).
+- `composer create-project laravel/laravel campusdesk` — Laravel project created (originally installed as Laravel 11, later upgraded through Laravel 12 to Laravel 13.44.1; the 12.74.0 → 13.44.1 bump is PR #78, 30 November 2026, and `composer.lock` is authoritative).
 - `.env` configured for local MySQL, `php artisan key:generate`, initial `php artisan migrate` confirmed working.
 
 ## Phase 3: Migrations & Models
@@ -149,7 +149,7 @@ From 8 through 21 October 2026, CampusDesk added administrative account control,
   - Deployed Laravel Reverb WebSocket broadcasting over private channels (`private-users.{id}`, `private-departments.{id}`) authorized via Sanctum Bearer tokens.
   - Implemented client-side subscription and lifecycle management using Laravel Echo and Pusher JS (`realtime.ts`).
   - Followed the "invalidate and refetch" architecture: broadcast envelopes contain strictly metadata and identifiers (no student PII or internal staff notes), triggering scoped REST query refetches on client arrival.
-  - Added the `realtime:reconcile` console command scheduled every 5 minutes to recover stranded or failed events, providing at-least-once delivery guarantees.
+  - Added the `realtime:reconcile` console command scheduled every minute to recover stranded or failed events, providing at-least-once delivery guarantees.
   - Expanded Docker Compose topology from 4 to 7 services (`frontend`, `backend`, `worker`, `db`, `reverb`, `realtime-worker`, `scheduler`).
   - Conducted a surgical code audit and optimization: removed triplicated aggregate sequence computation in `RequestEventRecorder`, unified error summary formatting in `RequestEventDelivery`, streamlined eager-loading queries in `RequestStatusNotificationService`, and resolved frontend TypeScript warnings.
   - Reached full verification baseline: 111 PHPUnit tests (592 assertions) across 23 suites and 155 Vitest unit tests across 18 files with zero lint/typecheck errors and clean production builds.
@@ -168,4 +168,49 @@ From 17 through 18 November 2026, the frontend moved from a partial dark-mode re
 - Added unread notification rails, dots, tinted surfaces, weight/text cues and a Mark all read action that reuses the existing per-notification endpoint with optimistic updates and per-row rollback.
 - Verified with 209 Vitest tests across 25 files, type-check, lint, production build, a 0-failure contrast matrix and 0 axe WCAG A/AA violations across dark/light desktop and mobile screens. No backend, API, dependency, database or deployment files were changed.
 
-The full implementation record, decisions and tradeoffs are in [THEME_REFINEMENT.md](THEME_REFINEMENT.md). The work is on `fix/theme-ui-followups` and has not yet been merged.
+The full implementation record, decisions and tradeoffs are in [THEME_REFINEMENT.md](THEME_REFINEMENT.md). The work merged into `development` as PR #27 on 18 November 2026.
+
+## Phase 16: Fee tiers and Mobile Money payments (backfilled)
+
+Between 23 October and 6 November 2026, CampusDesk added paid service tiers and a provider-neutral Mobile Money payment lifecycle. This phase predates the theme work in Phase 15 but was not recorded at the time.
+
+- Added `request_type_tiers`, fee and turnaround snapshots on `requests`, the `awaiting_payment` status, and `pending_upgrade_tier_id` for reopened-request upgrades.
+- Added the `payments` table with a unique `external_id` and a unique `(provider, provider_transaction_id)` pair, plus status, checkout mode, amount, expiry and raw-response columns.
+- Built the tier catalogue, Super Admin CRUD, student tier selection, and staff queue priority ordering (PR #24, merged 26 October 2026).
+- Added the `awaiting_payment` lifecycle, payment domain, fake gateway and payment panel, with fee-required requests entering the queue only after a successful payment (PR #25, merged 28 October 2026).
+- Added Fapshi and Notch Pay hosted-checkout and direct-push adapters, provider-specific webhook verification, and the `payments:reconcile-pending` command scheduled every five minutes (PR #26, merged 6 November 2026). Webhook verification fails open when a provider secret is unset; [SECURITY.md](SECURITY.md) records that deployment requirement rather than treating an unset secret as verified.
+- Follow-up fixes on 5–6 November 2026 guarded terminal payment states, allowed recovery from transient failure, routed hosted-checkout callbacks to the frontend, resolved the frontend return URL from the trusted request origin, and added payment-provider variables to the Compose examples.
+- Payment state changes are locked in `PaymentService::syncStatus()`, terminal payments are immutable, and the provider API — not the browser redirect or webhook status field — is the authority for success.
+- Coverage added or rewritten: `AwaitingPaymentLifecycleTest`, `PaymentProcessingTest`, `FapshiGatewayTest`, `NotchPayGatewayTest`, `PaymentWebhookTest`, `LivePaymentWebhooksTest`, `ReconcilePendingPaymentsCommandTest`, `AdminRequestTypeTierTest`, `StudentRequestTierCreationTest`, `StaffQueuePriorityOrderingTest`, and `ReopenTierUpgradeTest`.
+
+## Phase 17: Theme and notification follow-up merged
+
+On 18 November 2026, PR #27 merged `fix/theme-ui-followups` into `development`.
+
+- The semantic token layer, `ThemeToggle` (Light/Dark/System, persisted under `campusdesk_theme`), `AppBadge`/`AppCallout` tone primitives, badge/callout literal class maps, notification unread rails and the Mark all read action became part of the mainline.
+- Commit `610f6fc` closed the follow-up defects found in browser review: purged dynamic tone classes, scoped `@apply` token failures in the staff queue, transparent theme/notification popovers, the blue focus frame on `#main-content`, and misaligned sidebar/header borders.
+- The phase-15 verification baseline was 209 Vitest tests across 25 files; [THEME_REFINEMENT.md](THEME_REFINEMENT.md) holds the full contrast and accessibility record.
+
+## Phase 18: Pickup receipts and counter-verified collection
+
+From 28 to 29 November 2026, the collection step moved from a student-controlled "mark collected" action to a receipt presented at the issuing office. PR #58 merged the feature on 29 November 2026.
+
+- Added `receipts`, `pickup_records`, per-request-type pickup configuration, and a pickup-office snapshot on `requests`.
+- A receipt is minted when a request becomes ready. It stores only a six-character Crockford base32 code with ambiguous `I`, `L`, `O` and `U` removed; the printed `{prefix}-{year}-{code}` label is derived.
+- Added JSON, A5, A4 and A6 receipt output (dompdf), a ready-email attachment with subset fonts, and `receipts:backfill` for requests already ready at rollout.
+- Added the counter workflow: office-scoped receipt lookup, transactional handover with a row lock and one pickup record, a logged override for the collection office's department admin or a Super Admin, a read-only awaiting list, and Super Admin re-pointing of a collection office with an administrative-action record and student notification.
+- Removed the student self-collect endpoint and button; collection is now recorded only by the counter handover. The receipt endpoints allow the owning student or a Super Admin, and the collection routes are staff-only and office-scoped.
+- Coverage added: `ReceiptIssuanceTest`, `ReceiptPdfTest`, `ReceiptNotificationTest`, `PickupLookupTest`, `PickupHandoverTest`, `PickupAwaitingListTest`, `PickupOverrideTest`, `PickupRepointTest`, `PickupOfficeConfigTest` and `BackfillReceiptsCommandTest`; the backend baseline was 224 tests / 1,146 assertions on 28 November 2026.
+
+## Phase 19: Release scanning, Laravel 13, and dependency policy
+
+From 25 November through 3 December 2026, the release and dependency baseline was rebuilt around scanned images, one issue per scan subject, and a grouped update policy.
+
+- On 25 November 2026, the release gate began scanning published backend and frontend digests before a release manifest could be written (PRs #50 and #51).
+- On 29 November 2026, the scheduled scan landed (PR #60): three surfaces — deployed ECR digests, upstream base tags derived from both Dockerfiles, and the npm/Composer lockfiles — with GitHub Issues as the alert channel.
+- On 30 November 2026, tier 1 was fixed to keep the registry host out of the job matrix (PR #73), and the verified scan loop was recorded (PR #98).
+- On 30 November 2026, Laravel was upgraded from 12.74.0 to 13.44.1 (PR #78), and Dependabot's grouped-update and major-version policy was extended to Composer and Docker (PR #95). The npm and Composer groups keep routine updates together and leave framework/toolchain majors out until a planned migration; Docker keeps digest refreshes but ignores PHP `>= 8.4` because CI tests 8.3 and `platform.php` pins 8.3.0.
+- On 1 December 2026, the issue reporter was changed to rewrite only the issue body, with no comment, when the finding set is unchanged but the stated scan context moved (PR #99). The build base also moved to the 1 December digest (PR #100).
+- On 2 December 2026, the `UserFactory` state-argument bug was fixed and covered (PR #102; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md)), and the frontend dependency group was refreshed (PR #101).
+- On 3 December 2026, pull-request image builds began failing on CRITICAL/HIGH base-image findings before merge (`validate-images` with `scan: true`); the reporter moved to one issue per subject, with build stages reported only in the run summary and any prior issue retired; the frontend runtime image pinned the Alpine `busybox` and OpenSSL revisions alongside `libxml2`; and PR #125 merged the scan-noise fixes.
+- The 4 December 2026 baseline is 233 PHPUnit tests / 1,171 assertions across 53 files, 230 Vitest tests across 28 files, and 46 Python security-scan helper tests. The scan section of [SECURITY.md](SECURITY.md) and [TESTING.md](TESTING.md) carry the operational detail.

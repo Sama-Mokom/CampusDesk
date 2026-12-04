@@ -1,8 +1,10 @@
 # CampusDesk — Known Issues, Root Causes & Preventive Guidance
 
-**Last reviewed:** 26 November 2026
+**Last reviewed:** 4 December 2026
 
 This document is a knowledge base of every significant bug encountered during development, its root cause, and its resolution. Future agents should read this before touching related code to avoid repeating the same mistakes.
+
+**Current status (4 December 2026):** every entry in this file is a resolved historical bug; no open functional application defect is tracked here. Current security weaknesses are listed in [SECURITY.md](SECURITY.md), and open work is in [ROADMAP.md](ROADMAP.md). Recent closures carry their commit or PR and date.
 
 ---
 
@@ -20,7 +22,21 @@ This document is a knowledge base of every significant bug encountered during de
 
 **Prevention:** Never compose Tailwind class names with template literals. If a class is selected at runtime, include every full class name literally in source or a tested constant map. See [THEME_REFINEMENT.md](THEME_REFINEMENT.md) and ADR-14.
 
-**Status:** ✅ RESOLVED — all tone classes are present in the compiled CSS and verified in the browser.
+**Status:** ✅ RESOLVED — all tone classes are present in the compiled CSS and verified in the browser. Fixed in `610f6fc` (18 November 2026, PR #27), with `BadgeTones.spec.ts` covering every tone and mapping.
+
+---
+
+### ✅ RESOLVED — `UserFactory` Ignored `staff()` and `student()` State Arguments
+
+**Symptom:** `User::factory()->staff('super_admin')->create()` persisted `admin_level = null`, and `User::factory()->student($faculty, $department, $level)` silently ignored its scope. Tests that depended on those states therefore exercised plain staff or default student profiles.
+
+**Root cause:** The state methods stored their arguments on private factory properties. Laravel's factory builder returns a new instance from every `state()` call and binds the `configure()` `afterCreating` closure to yet another instance, so the values were written to one clone and read from another.
+
+**Fix:** The per-call spec is now carried in a `WeakMap` keyed by the model instance: state methods write it in `afterMaking()`, and the single `afterCreating()` hook consumes and unsets it before creating the profile. This preserves caller-registered `afterCreating` callbacks and works for bulk creates.
+
+**Prevention:** Do not store per-model factory state on the factory object; a builder chain and its `configure()` hook are not guaranteed to share one instance. `UserFactoryTest` covers staff levels, attributes, bulk creates, student scope, defaults, hook preservation, and spec isolation.
+
+**Status:** ✅ RESOLVED — commits `d26e594` (fix) and `0e598a5` (test) merged as PR #102 on 2 December 2026.
 
 ---
 
@@ -34,7 +50,7 @@ This document is a knowledge base of every significant bug encountered during de
 
 **Prevention:** Programmatic focus targets that are layout landmarks should not receive the interactive focus-ring style. Do not remove the global `:focus-visible` rule; scope the exception to the landmark.
 
-**Status:** ✅ RESOLVED — computed outline is `none` while the main region is focused; shell borders align without a glow.
+**Status:** ✅ RESOLVED — computed outline is `none` while the main region is focused; shell borders align without a glow. Fixed in `610f6fc` (18 November 2026, PR #27).
 
 ---
 
@@ -53,7 +69,7 @@ This document is a knowledge base of every significant bug encountered during de
 - `AttachmentController` uses the explicit local disk and permits only the owning student, a Super Admin, an assigned handler, or staff in a department on the request route.
 - `AttachmentStorageTest` locks in successful storage/access, denied unrelated access, missing-file 404, failed-write rollback, and partial-upload cleanup.
 
-**Status:** ✅ RESOLVED and functionally verified in staging on 2 October 2026.
+**Status:** ✅ RESOLVED and functionally verified in staging on 2 October 2026. The fail-fast storage/cleanup path and regression coverage landed in `72c359f` (2 October 2026).
 
 ---
 
@@ -74,7 +90,7 @@ public function destroy(Request $request): Response
 }
 ```
 
-**Status:** ✅ RESOLVED — the logout route uses `auth:sanctum`; the controller deletes the current token. Feature coverage verifies revocation and subsequent API denial. The Issue #7 shell now calls the existing logout service before clearing local auth; a frontend regression test verifies that call and the pending guard.
+**Status:** ✅ RESOLVED — the logout route uses `auth:sanctum`; the controller deletes the current token. Feature coverage verifies revocation and subsequent API denial. The Issue #7 shell now calls the existing logout service before clearing local auth; a frontend regression test verifies that call and the pending guard. Token revocation was fixed in `13511cd` (15 September 2026).
 
 ---
 
@@ -91,7 +107,7 @@ public function destroy(Request $request): Response
 Route::get('/requests/{docRequest}/stages', [RequestStageController::class, 'forRequest']);
 ```
 
-**Status:** ✅ RESOLVED — the route uses `{docRequest}` and the endpoint returns the ordered stage timeline. The routed staff pages may also use the authenticated request-show endpoint.
+**Status:** ✅ RESOLVED — the route uses `{docRequest}` and the endpoint returns the ordered stage timeline. The routed staff pages may also use the authenticated request-show endpoint. Route binding was corrected in `f2a1c90` (15 September 2026).
 
 ---
 
@@ -111,7 +127,7 @@ if (! Gate::allows('is-dept-admin')) { ... }
 
 **Fix needed:** In `AppServiceProvider`, change `'is_dept-admin'` to `'is-dept-admin'`.
 
-**Status:** ✅ RESOLVED — both the provider and middleware use `is-dept-admin`; gate and middleware tests cover allowed and denied staff roles.
+**Status:** ✅ RESOLVED — both the provider and middleware use `is-dept-admin`; gate and middleware tests cover allowed and denied staff roles. Gate naming was corrected in `f2a1c90` (15 September 2026).
 
 ---
 
@@ -128,7 +144,7 @@ if (! Gate::allows('is-dept-admin')) { ... }
 2. Update `StudentLevel` type to match
 3. Verify and update any dropdown options in `RegisterView.vue`
 
-**Status:** ✅ RESOLVED — frontend types, registration options, and dashboard values use `100` through `600`.
+**Status:** ✅ RESOLVED — frontend types, registration options, and dashboard values use `100` through `600`. Aligned in `f2a1c90` (15 September 2026).
 
 ---
 
@@ -145,7 +161,7 @@ if (! Gate::allows('is-dept-admin')) { ... }
 export type DegreeType = 'BACHELOR' | 'CERTIFICATE' | 'MASTER' | 'PHD'
 ```
 
-**Status:** ✅ RESOLVED — frontend types and dashboard options/defaults use the canonical database values.
+**Status:** ✅ RESOLVED — frontend types and dashboard options/defaults use the canonical database values. Aligned in `f2a1c90` (15 September 2026).
 
 ---
 
@@ -163,7 +179,7 @@ export type DegreeType = 'BACHELOR' | 'CERTIFICATE' | 'MASTER' | 'PHD'
 
 **Prevention:** Do not use custom token classes inside scoped `@apply`. Use `var(--token)` for colours. Restart the Vite dev server after changing `tailwind.config.js` to discard a stale PostCSS config.
 
-**Status:** ✅ RESOLVED — both scoped styles return HTTP 200 in Vite dev; staff queue and cases render in dark and light.
+**Status:** ✅ RESOLVED — both scoped styles return HTTP 200 in Vite dev; staff queue and cases render in dark and light. The scoped `@apply` fixes and the opaque popover backgrounds landed in `610f6fc` (18 November 2026, PR #27).
 
 ---
 
@@ -181,7 +197,7 @@ export type DegreeType = 'BACHELOR' | 'CERTIFICATE' | 'MASTER' | 'PHD'
 
 **Regression tests:** `SequentialRoutingBugConditionTest` and `SequentialRoutingPreservationTest` in `tests/Feature/` lock this fix in.
 
-**Status:** ✅ RESOLVED.
+**Status:** ✅ RESOLVED. The queue filter and row locks landed in `baf9f4a` (3 September 2026), which also added the two sequential-routing regression test files.
 
 ---
 
@@ -299,7 +315,7 @@ export type DegreeType = 'BACHELOR' | 'CERTIFICATE' | 'MASTER' | 'PHD'
 
 **Fix:** `AttachmentController::show()` authenticates and streams files. Frontend uses Axios blob fetch + `URL.createObjectURL()`.
 
-**Status:** ✅ RESOLVED.
+**Status:** ✅ RESOLVED. The authenticated streaming fix landed in `9d63043` (1 September 2026).
 
 ---
 
@@ -311,7 +327,7 @@ export type DegreeType = 'BACHELOR' | 'CERTIFICATE' | 'MASTER' | 'PHD'
 
 **Fix:** Staff view now uses `GET /api/requests/{id}` (the `show()` endpoint) with relaxed ownership check (`isOwner || isStaff`).
 
-**Status:** ✅ RESOLVED.
+**Status:** ✅ RESOLVED. The corrected endpoint wiring landed in `e56cc7f` (1 September 2026).
 
 ---
 
@@ -333,7 +349,7 @@ These items were marked UNVERIFIED in the original documentation. They have sinc
 
 2. ✅ **Symbolic department sequence tokens** — CONFIRMED INTENTIONAL. `StageGenerationService.php` provides the canonical implementation, used by `RequestController::store()`.
 
-3. ✅ **Current live `RequestStageController::index()` implementation** — CONFIRMED uses SQL `whereExists` correlated subquery for the main staff queue path. There is a dead code branch at the top of `index()` (the `$docRequest` branch) that uses the old PHP-level filter — this is unreachable from any current route.
+3. ✅ **Current live `RequestStageController::index()` implementation** — CONFIRMED uses the SQL `whereExists` correlated subquery for the main staff queue path. The obsolete `$docRequest` branch that used the old PHP-level filter was removed in commit `8fdb14f` (9 October 2026); `index()` now contains only the SQL-filtered queue path.
 
 4. ✅ **`StatusHistory.$fillable` includes `request_stage_id`** — CONFIRMED. Current `$fillable`: `['new_status', 'old_status', 'changed_by', 'request_id', 'request_stage_id', 'note']`.
 

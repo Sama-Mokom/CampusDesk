@@ -1,6 +1,6 @@
 # CampusDesk — Architecture Decision Record (ADR)
 
-**Last reviewed:** 29 November 2026
+**Last reviewed:** 4 December 2026
 
 Each entry: Decision, Context, Options Considered, Decision Made, Reasoning, Consequences, Status.
 
@@ -197,7 +197,7 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 
 ## ADR-11: Automated Seeder Suite with Parsed University Data
 
-**Context:** Initial development used manually-created Tinker commands to seed staff and test data. As the data model grew more complex (27 migrations, `departments.type`, programmes with `department_id`, matricule prefixes on faculties), manual seeding became impractical and fragile.
+**Context:** Initial development used manually-created Tinker commands to seed staff and test data. As the data model grew more complex (27 migrations at the time, `departments.type`, programmes with `department_id`, matricule prefixes on faculties), manual seeding became impractical and fragile.
 
 **Decision:** Build a comprehensive, fully-automated seeder suite driven by a parsed University of Buea faculty/department/programme data markdown file.
 
@@ -205,7 +205,7 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 
 **Consequences:** `php artisan migrate:fresh --seed` now produces a complete dataset including ~80 staff, students in every department, and all department-staff assignments. Super admin accounts must still be created manually via Tinker (never seeded — by design).
 
-**Implementation:** `FacultyMarkdownParser`, `FacultyMatriculeMapper`, `DepartmentTypeMapper`, `StudentDistributionHelper` in `database/seeders/support/`. `UserFactory` handles profile creation with proper matricule generation.
+**Implementation:** `FacultyMarkdownParser`, `FacultyMatriculeMapper`, `DepartmentTypeMapper`, `StudentDistributionHelper` in `database/seeders/Support/`. `UserFactory` handles profile creation with proper matricule generation.
 
 **Status:** ✅ Implemented and working.
 
@@ -225,16 +225,16 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 **Reasoning:**
 1. **Transactional Safety:** Direct broadcasts during HTTP execution can broadcast events for transactions that subsequently roll back, or fail silently if the WebSocket daemon is temporarily unreachable. Storing an outbox record (`request_events`) within the same database transaction guarantees at-least-once persistence.
 2. **Decoupled Asynchronous Transport:** Event dispatching is offloaded to a dedicated `realtime` queue worker running `PublishRequestEvent`. HTTP responses remain instantaneous.
-3. **Reconciliation & Resilience:** The `realtime:reconcile` scheduled console command (running every 5 minutes) scans for any stranded or un-broadcast events, guaranteeing reliability even through worker crashes or network interruptions.
-4. **Data Privacy (Invalidate-and-Refetch):** Broadcast envelopes contain only aggregate metadata (`event_id`, `request_id`, `aggregate_sequence`, `occurred_at`, `current_status`, targeting IDs). No student Personally Identifiable Information (PII) or internal staff notes travel over WebSockets. The client's `realtime.ts` receives the event and triggers targeted, authenticated REST refetches.
+3. **Reconciliation & Resilience:** The `realtime:reconcile` scheduled console command (running every minute, `routes/console.php`) scans for any stranded or un-broadcast events, guaranteeing reliability even through worker crashes or network interruptions.
+4. **Data Privacy (Invalidate-and-Refetch):** Broadcast envelopes contain only aggregate metadata (`event_id`, `event_name`, `request_id`, `aggregate_sequence`, `occurred_at`, and the event's ID-only payload). No student Personally Identifiable Information (PII) or internal staff notes travel over WebSockets. The client's `realtime.ts` receives the event and triggers targeted, authenticated REST refetches.
 
 **Consequences:**
 - Added `request_events` table with unique constraint `(request_id, aggregate_sequence)`.
 - Added Laravel Reverb server, a dedicated `realtime` database queue worker, and a console scheduler to the application and Docker Compose topology (expanding it to 7 services).
-- Added `routes/channels.php` private channel authorizations for `private-users.{id}` and `private-departments.{id}` with Sanctum Bearer token integration.
+- Added `routes/channels.php` private channel authorizations for `users.{id}` and `departments.{id}` (subscribed by Echo as `private-users.{id}` / `private-departments.{id}`) with Sanctum Bearer token integration.
 - Frontend integrated Laravel Echo and Pusher JS with connection lifecycle management and automatic fallback refetching on reconnection.
 
-**Status:** ✅ Implemented, optimized, verified (111 PHPUnit tests / 155 Vitest tests).
+**Status:** ✅ Implemented, optimized, verified. Suite at 4 December 2026: 233 backend tests / 1171 assertions and 230 frontend tests.
 
 ---
 
@@ -261,7 +261,7 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - Re-routed composable helpers (`studentApiMessage`, `message`) and component catch blocks through `parseApiError`.
 - Created backend feature tests (`ApiExceptionHandlingTest.php`) and frontend unit tests (`error.spec.ts`).
 
-**Status:** ✅ Implemented and verified (138 PHPUnit tests / 179 Vitest tests).
+**Status:** ✅ Implemented and verified. Suite at 4 December 2026: 233 backend tests / 1171 assertions and 230 frontend tests.
 
 ---
 
@@ -283,9 +283,9 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - Tailwind component-layer classes that are selected at runtime must be written as literal class strings; dynamic ``badge-${tone}`` interpolation is purged. `AppBadge` and `AppCallout` therefore use literal tone maps.
 - Semantic token classes are not used inside scoped `@apply`; scoped styles use `var(--token)` so a stale Tailwind config cannot break compilation.
 - Opacity modifiers are not applied to `var()` colours; alpha variants are explicit tokens.
-- Verification: 0 raw colour utilities in components, 0 contrast failures, 0 axe violations; 209 Vitest tests passed. See [THEME_REFINEMENT.md](THEME_REFINEMENT.md).
+- Verification: 0 raw colour utilities in components, 0 contrast failures, 0 axe violations; the frontend suite passed (230 Vitest tests at 4 December 2026). See [THEME_REFINEMENT.md](THEME_REFINEMENT.md).
 
-**Status:** ✅ Implemented and verified on `fix/theme-ui-followups` (18 November 2026). Not yet merged.
+**Status:** ✅ Implemented and verified (18 November 2026); merged to `development` in PR #27 (commit `a73ec77`).
 
 ---
 
@@ -359,7 +359,7 @@ PHPUnit tests in `SequentialRoutingPreservationTest` and `SequentialRoutingBugCo
 - Requests collected before this change have no pickup record and are deliberately not backfilled — inventing an authorisation that never happened would corrupt the audit trail. `receipts:backfill` covers only requests still `ready`.
 - The receipt PDF must stay small enough to survive a mail server. dompdf embeds font families unless subsetting is enabled, which produced a 1.1 MB one-page receipt that a sandbox silently dropped while the email body still claimed an attachment. Subsetting keeps it near 32 KB, and a size guard test enforces the ceiling.
 
-**Status:** ✅ Implemented (28 November 2026).
+**Status:** ✅ Implemented (28 November 2026); merged to `development` in PR #58 (29 November 2026).
 
 ---
 
@@ -389,4 +389,30 @@ The reconciliation rules are the part most likely to cause noise or lose a findi
 - Scheduled workflows only run from the default branch and GitHub disables them after 60 days of repository inactivity; the dispatch trigger exists for both reasons.
 - SARIF upload, external alerting, suppression lists and automatic remediation remain out of scope, so nothing here changes how a release is blocked.
 
-**Status:** ✅ Implemented (29 November 2026). The workflow and helper are tested locally; the first scheduled run and issue creation wait for the merge to `development`.
+**Status:** ✅ Implemented (29 November 2026); merged to `development` on 3 December 2026 (PR #125). The workflow has run in production; it now files one issue per subject rather than per package (see [SECURITY.md](SECURITY.md)).
+
+---
+
+## ADR-19: Fee Tiers and a Provider-Agnostic Mobile-Money Gate Before the Queue
+
+**Context:** Request types need different processing speeds at different prices, and students pay in Cameroon by MTN or Orange mobile money. The original lifecycle admitted a submitted request straight into staff queues at no cost. A paid request must not be visible to staff until the money is confirmed, and the gateway is not fixed: the project needed a real provider integration without making the domain depend on one vendor's API or on network access during tests.
+
+**Options considered:**
+- A. Keep requests free and first-come-first-served, with no payment records.
+- B. Hard-code one mobile-money provider and call its API from the request controller.
+- C. Model priced tiers in `request_type_tiers`, create a `payments` row per attempt through a `PaymentGatewayInterface` with `fake`, `fapshi` and `notchpay` drivers, and gate queue admission on an `awaiting_payment` request status resolved by provider-authenticated webhooks plus polling reconciliation.
+
+**Decision:** C.
+
+**Reasoning:** A priced tier is data, not code: fee, currency, turnaround and queue priority live in `request_type_tiers` and are snapshotted onto the request at submission, so later edits never rewrite an in-flight request. The gateway interface keeps provider quirks (Fapshi's `apiuser`/`apikey` headers and shared-secret webhook header, Notch Pay's HMAC-SHA256 signature) outside `PaymentService`. The `fake` driver makes the whole lifecycle testable without network access, including deterministic failure paths. `awaiting_payment` is the gate: the queue query excludes it and `claim()` rejects it with 422, so no staff member can start work on an unpaid request. Payments are recorded in whole XAF integers; `amountDue()` is the target tier fee minus `amount_paid`, which makes a reopen-with-upgrade a top-up rather than a second full charge. `syncStatus()` locks the payment and request rows and is idempotent, so a webhook and a reconciliation poll can race without double-crediting.
+
+**Consequences:**
+- Added `request_type_tiers`, `payments`, and the tier/fee/SLA snapshot columns on `requests` (`2026_10_23_000001`–`000004`).
+- Payments use `external_id` (ULID) as the client/provider reference; `provider_transaction_id` holds the gateway reference. `(provider, provider_transaction_id)` is unique.
+- Webhooks are public but throttled (`POST /api/webhooks/payments/{provider}`, 120/min) and must pass the driver's `verifyWebhookSignature()`; the fake driver always passes, which is safe only because it is the default in local/testing.
+- `payments:reconcile-pending` runs every five minutes for payments older than 90 seconds and younger than 24 hours, and refreshes status from the provider.
+- Switching tiers while awaiting payment is a separate operation (`PATCH /api/requests/{docRequest}/tier`); it marks active pending/processing payments `expired` and either updates the initial snapshot or sets `pending_upgrade_tier_id`.
+- The student UI is [`StudentPaymentPanel.vue`](../Frontend/src/components/student/StudentPaymentPanel.vue); hosted checkout returns to the request page, and direct push collects phone and method.
+- The webhook route is necessarily unauthenticated; it relies on the provider secret, the unique reference lookup, and idempotent synchronisation rather than on Sanctum.
+
+**Status:** ✅ Implemented and verified. Tier catalogue merged 26 October 2026 (PR #24); the payment gate merged 28 October 2026 (PR #25); the Fapshi and Notch Pay drivers, webhooks and reconciliation merged 6 November 2026 (PR #26). Covered by `AwaitingPaymentLifecycleTest`, `PaymentProcessingTest`, `PaymentWebhookTest`, `LivePaymentWebhooksTest`, `FapshiGatewayTest`, `NotchPayGatewayTest`, `ReconcilePendingPaymentsCommandTest` and `ReopenTierUpgradeTest`.
