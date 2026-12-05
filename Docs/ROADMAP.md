@@ -82,6 +82,7 @@
 - [x] Add the grouped-update and major-version Dependabot policy for npm, Composer, Docker, and GitHub Actions (PR #95, 30 November 2026)
 - [x] Upgrade Laravel 12.74 to Laravel 13.44.1 and refresh the locked dependency baseline (PR #78, 30 November 2026)
 - [x] Expand the backend suite to 233 tests / 1,171 assertions (53 files) and the frontend suite to 230 tests (28 files) with zero lint/type errors
+- [x] Deploy `4bd4f26` to staging (3 December 2026), superseding `6de2f36`, with `action=recreate`, migrations applied, and the release identity verified
 
 ## Immediate Fixes Cleared ✅
 
@@ -105,7 +106,7 @@ All previously listed immediate fixes are complete.
    - Add a dedicated dashboard view for administrative actions; do not merge these records into the request-status audit UI.
 
 4. **Staging operations and payment provider go-live**
-   - Deploy the current `development` tip: the latest recorded staging release (`67ea352`, 26 November 2026) predates pickup receipts; run `receipts:backfill` after that deployment and before staff release documents.
+   - Complete the pickup-receipt rollout: `4bd4f26` (3 December 2026) applied the migrations on staging, but the one-time `receipts:backfill` is a separate step. Confirm/run it for requests already `ready`, then finish the deferred T21 browser pass.
    - Continue scheduled capture and monitoring; investigate every failed service run and perform periodic isolated restore drills.
    - Provision live Fapshi/Notch Pay credentials and webhook secrets, run a reviewed staging payment test, then switch `PAYMENT_PROVIDER` away from `fake`.
    - Treat any future full demonstration seed or pre-remediation restore as requiring the credential-remediation runbook again before broader access.

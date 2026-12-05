@@ -32,7 +32,7 @@ The local Docker Compose environment is a 7-service topology: `frontend`, `backe
 | Vulnerability scanning | Scheduled daily scan plus PR image scans; one issue per subject, build stages in the summary; release gate on CRITICAL/HIGH findings |
 | GitHub OIDC and immutable Amazon ECR publication | Implemented for pushes to `development` |
 | AWS EC2 staging deployment | Manual GitHub dispatch, protected-environment approval, exact ECR digests, restricted SSM command, fixed root-owned host script |
-| Staging database initialization | Migrations for the deployed release (latest recorded `67ea352`, 26 November 2026) and a one-time full demonstration seed completed |
+| Staging database initialization | Migrations for the `4bd4f26` deployment (3 December 2026) applied with `migration_step_completed=true`, plus a one-time full demonstration seed |
 | Staging credential remediation | Staging commands executed; 618 demo accounts remediated and disabled (9 October 2026) |
 | Attachment durability and access | One-shot volume initializer, fail-fast write handling, cleanup on rollback, scoped download authorization, regression tests complete |
 | Off-host recovery | Private versioned S3, SSE-KMS, least-privilege EC2 access, twice-daily coherent captures, download verification, isolated restore test, 15-minute monitoring verified |
@@ -45,7 +45,7 @@ The next operational and development tasks are:
 2. Add browser end-to-end test coverage (Playwright or Cypress), which is still not installed.
 3. Continue periodic isolated restore drills and backup freshness verification.
 4. Expand administrative action auditing beyond the current admin mutation coverage.
-5. Deploy the current `development` tip to staging: the latest recorded deployment (`67ea352`, 26 November 2026) predates pickup receipts and the December scan changes; after deploying, run `php artisan receipts:backfill` before staff begin releasing documents.
+5. Complete the pickup-receipt rollout: `4bd4f26` (3 December 2026) applied the pickup migrations on staging, but the deployment does not run the one-time `php artisan receipts:backfill`. Confirm/run it for requests that were already `ready`, then finish the deferred T21 browser pass.
 6. Provision live Fapshi/Notch Pay credentials and webhook secrets, then switch `PAYMENT_PROVIDER` from `fake` in staging after a reviewed payment test.
 
 See [CI_CD_SESSION_2_HANDOFF.md](CI_CD_SESSION_2_HANDOFF.md), [STAGING_RECOVERY.md](STAGING_RECOVERY.md), [TECH_STACK.md](TECH_STACK.md), and [ROADMAP.md](ROADMAP.md).
