@@ -1,8 +1,10 @@
 # Staging recovery
 
-**Last reviewed:** 9 October 2026
+**Last reviewed:** 4 December 2026
 
 **Verified state:** CloudFormation stack `campusdesk-staging-recovery` is complete; the original manual capture `20261006T122804Z`, unattended capture `20261007T000005Z`, post-remediation manual capture and isolated restore `20261009T113117Z`, scheduled capture `20261009T120010Z`, and scheduled freshness monitoring passed. This runbook remains the operating procedure; live restoration is incident-controlled and destructive switching has not been performed.
+
+The capture IDs and timestamps in this section are the verification record from 6–9 October 2026. They are history, not the current state: read `/var/backups/campusdesk/last-offsite-success` on the host (or the out-of-band operations record) for the live marker instead of assuming any ID below is current.
 
 The first post-remediation capture completed on 9 October 2026 with service result `success`, main status `0`, bucket versioning enabled, 11 seconds of maintenance, healthy application restart, coherent capture, valid S3 object and marker metadata, and successful off-site upload and download validation. An isolated restore of `20261009T113117Z` passed database restoration, recorded-count comparison, `CHECK TABLE`, attachment-path comparison, captured-backend startup, and final restore validation. The recovery set accounted for seven attachment rows, including five valid paths matching five physical files and two known invalid legacy paths.
 
@@ -49,8 +51,9 @@ sockets, and other special entries abort capture and restore testing.
 The reviewed CloudFormation template at
 `ops/staging/aws/backup-infrastructure.yaml` creates the KMS key, versioned and
 private S3 bucket, encrypted SNS topic, least-privilege inline policy for the
-existing staging instance role, and AWS-side CloudWatch heartbeat alarm. Validate
-and deploy it before installing the host timers:
+existing staging instance role, and two AWS-side CloudWatch alarms (a missing
+heartbeat and a failed capture). Validate and deploy it before installing the
+host timers:
 
 ```bash
 release_root=/tmp/campusdesk-recovery-release
@@ -154,11 +157,12 @@ service is bounded to 45 minutes and allows another five minutes for its signal
 and restart traps to finish.
 
 The monitor runs every 15 minutes. While the latest download-verified off-host
-backup is fresh, it publishes a `CampusDesk/Backup` heartbeat. The AWS-side alarm
-treats two missing periods as breaching and notifies SNS even if EC2 has stopped
-or lost networking. The host also attempts an immediate SNS alert when no fully
-verified backup is newer than 12.5 hours and clears its local alert state after
-the next successful backup.
+backup is fresh (12.5 hours), it publishes `OffsiteBackupFresh=1` in the
+`CampusDesk/Backup` namespace. The AWS-side alarm treats two consecutive missing
+15-minute periods as breaching by default (`HeartbeatAlarmPeriods`, adjustable
+2–4) and notifies SNS even if EC2 has stopped or lost networking. The host also
+attempts an immediate SNS alert when no fully verified backup is newer than
+12.5 hours and clears its local alert state after the next successful backup.
 
 After upload, `backup.sh` calls `head-object` for every recovery artifact and
 requires `ServerSideEncryption=aws:kms`, an `SSEKMSKeyId` exactly matching
@@ -167,8 +171,9 @@ the same check after uploading `OFFSITE_VERIFIED`. Only then does it publish the
 root-only local marker and atomically update `last-offsite-success`.
 
 Local retention defaults to 14 days and only removes timestamped sets older than
-the configured minimum that contain a matching verification marker. Unverified
-sets are never pruned, and S3 objects are never deleted by the instance role.
+`CAMPUSDESK_LOCAL_RETENTION_DAYS` (minimum 7) that contain a matching verification
+marker. Unverified sets are never pruned, and S3 objects are never deleted by the
+instance role.
 
 Check the installed schedule and unit hardening:
 
@@ -181,8 +186,11 @@ systemd-analyze security campusdesk-backup.service
 
 ## Manual capture
 
-Schedule a maintenance window before running a capture because application
-services are stopped briefly:
+Schedule a maintenance window before running a capture because the `backend`,
+`worker`, and `frontend` containers are stopped briefly. The `reverb`,
+`realtime-worker`, and `scheduler` services are not stopped by the capture
+script; the database dump uses `mysqldump --single-transaction`, and the stopped
+backend is what prevents new attachment writes during the file copy.
 
 ```bash
 sudo systemctl start campusdesk-backup.service
@@ -231,8 +239,12 @@ sudo /opt/campusdesk/ops/staging/restore-test.sh
 Test a specific set:
 
 ```bash
-sudo /opt/campusdesk/ops/staging/restore-test.sh 20261005T021500Z
+sudo /opt/campusdesk/ops/staging/restore-test.sh <backup-id>
 ```
+
+Use a timestamped directory that exists under
+`/var/backups/campusdesk/backup-sets`; an ID retained only in this document's
+history may already have been pruned by local retention.
 
 A successful test ends with `backend_start=OK` and `restore_test=OK`. Record the
 backup ID, output, date, operator, and host in the operations log. Scheduled
@@ -244,10 +256,12 @@ together.
 
 These scripts deliberately do not overwrite the live database or attachment
 volume. A live restore is destructive and must use an approved incident plan.
-Before restoring, stop frontend, worker, and backend services; preserve the
-current volumes; validate `SHA256SUMS`; confirm the intended backup ID and image
-references; restore into new volumes; run the isolated test; and obtain the
-required approval before switching the staging stack to the restored data.
+Before restoring, stop every application service that can write to the database
+or attachment volume — `frontend`, `backend`, `worker`, `realtime-worker`,
+`reverb`, `scheduler`, and `db`; preserve the current volumes; validate
+`SHA256SUMS`; confirm the intended backup ID and image references; restore into
+new volumes; run the isolated test; and obtain the required approval before
+switching the staging stack to the restored data.
 
 Do not import a dump into the live database in place, extract over the live
 attachment volume, substitute newer images for the recorded images, or treat a

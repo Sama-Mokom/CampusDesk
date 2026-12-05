@@ -127,7 +127,7 @@
 <hr>
 
 <div class="archive-notice">
-  <strong>Historical artifact — reviewed 7 October 2026.</strong>
+  <strong>Historical artifact — reviewed 7 October 2026; reconciled with the current seeders 4 December 2026.</strong>
   This July 2026 submission preserves the original seeder design and is not the
   current implementation contract. All seeder tiers, request progression,
   attachments, histories, and notification fixtures are now implemented. Use
@@ -148,6 +148,62 @@
   <tr><td class="label">Host Institution:</td><td>University of Buea</td>
       <td class="label">Submission Date:</td><td>20 July 2026</td></tr>
 </table>
+
+<hr>
+
+<h1>Reconciled against current seeders (4 December 2026)</h1>
+<p>
+This design has been implemented; the design and rationale in the body of this document are preserved. This note
+records where the current seeders differ from the July 2026 text, verified on 4 December 2026.
+</p>
+<ul>
+<li><strong>Paths.</strong> The parsed file is
+<code>database/seeders/Support/university_programs_structure.md</code> (not
+<code>database/data/...</code>, and not the <code>__1_</code> filename used in the markdown
+document). Support classes live in <code>database/seeders/Support/</code>.</li>
+<li><strong>Reference-data volume.</strong> The markdown parses to 11 faculties (10 real plus
+the synthetic Records Office) and 62 department headings; there are 469 numbered programme
+lines, of which <code>ProgrammeSeeder</code> skips <code>UNCLASSIFIED</code> names.
+<code>DepartmentSeeder</code> now also creates one <code>REC-{FACULTY}</code> records
+department for each of the 10 real faculties, so <code>departments</code> has 72 rows. There
+is no <code>SyntheticRecordsDepartmentSeeder</code>: that gap is filled inside
+<code>DepartmentSeeder</code>, and <code>DepartmentTypeMapper</code> maps any
+<code>REC-*</code> code to <code>records</code>.</li>
+<li><strong>Seed volumes.</strong> <code>DatabaseSeeder</code> seeds 80 staff, 10 students per
+eligible academic department, 24 requests, 3 attachments and 4 notifications. Those 80 staff
+cover all 72 departments: 72 become primary <code>dept_admin</code>s and the remaining 8 are
+secondary plain staff. No <code>super_admin</code> is seeded.</li>
+<li><strong>Programmes.</strong> The classifier is the private
+<code>ProgrammeSeeder::matchDegreeType()</code>, not a separate
+<code>ProgrammeClassifier</code> class, and it checks PHD &rarr; CERTIFICATE &rarr; MASTER
+&rarr; BACHELOR. Rows are keyed on <code>(code, department_id, degree_type)</code>, not
+<code>code</code> alone.</li>
+<li><strong>Students and the factory.</strong> <code>StudentSeeder</code> selects
+<code>Department::where('type','academic')</code> and eager-loads undergraduate programmes
+instead of <code>whereHas</code>. <code>UserFactory</code> keeps one <code>afterCreating()</code>
+hook but stashes per-model profile specs in a <code>WeakMap</code> (needed for
+<code>count(n)</code>/bulk creates); its random faculty/department paths also require
+<code>type = 'academic'</code>, and programme resolution uses the chosen
+<code>department_id</code> plus <code>Programme::UNDERGRADUATE_DEGREE_TYPES</code>, not
+<code>faculty_id</code>.</li>
+<li><strong>Pivot timestamps.</strong> <code>department_staff</code> has
+<code>created_at</code>/<code>updated_at</code>, so <code>Department::staffProfiles()</code>
+calls <code>-&gt;withTimestamps()</code>; the caution about omitting timestamps in the
+markdown document&rsquo;s sections 5.5 and 8.2 no longer applies.</li>
+<li><strong>Request types.</strong> The four names are unchanged, but each type now carries a
+pickup office and <code>collection_instructions</code> (pickup receipts, 28 November 2026),
+and pricing tiers were added in October 2026: three for Transcript Request
+(<code>Normal</code>, <code>Fast</code>, <code>Super Fast</code>) and one
+<code>Standard</code> tier for each of the other three types.</li>
+<li><strong>Closed open items.</strong> Everything listed as open in the markdown
+document&rsquo;s section 10 and in section 5 of this document is now implemented:
+<code>StaffSeeder</code>, <code>StudentSeeder</code>, <code>DepartmentStaffSeeder</code>, the
+<code>departments.type</code> migration, <code>DepartmentTypeMapper</code> integration, the
+<code>'RO'</code> matricule mapping, <code>RequestTypeSeeder</code>, <code>RequestSeeder</code>,
+realistic stage progression, and the Tier 6 fixtures. This HTML file is an earlier July 2026
+snapshot of the design; where the two disagree, the markdown document is the later record and
+the code is authoritative.</li>
+</ul>
 
 <hr>
 

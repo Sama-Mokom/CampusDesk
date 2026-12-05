@@ -1,6 +1,7 @@
 # Spec: Pickup Receipts — V1
 
 **Status:** Implemented (28 November 2026) — see [Implementation record](#18-implementation-record)
+**Last reviewed:** 4 December 2026
 **Intent record:** [intent/pickup-receipts.md](intent/pickup-receipts.md)
 **Implementation plan:** [../tasks/plan.md](../tasks/plan.md)
 **Supersedes:** the `PATCH /api/requests/{request}/collect` self-attestation flow
@@ -47,7 +48,7 @@ This feature makes collection an *authorized handover*:
 
 Existing, unchanged:
 
-- **Backend:** Laravel 12, PHP 8.2+ (platform pinned 8.3), MySQL 8.4 (SQLite `:memory:` in
+- **Backend:** Laravel 13.44.1, PHP 8.2+ (platform pinned 8.3), MySQL 8.4 (SQLite `:memory:` in
   tests), Sanctum, Reverb/Echo, queue worker.
 - **Frontend:** Vue 3, vue-router 4, TypeScript, Vite, Vitest, Tailwind.
 
@@ -119,12 +120,13 @@ campusdesk/app/
   Services/ReceiptIssuer.php                      ← new: code generation + mint
   Services/ReceiptDocument.php                    ← new: one payload for JSON, PDF and email
   Services/PickupHandoverService.php              ← new: handover + override transactions
+  Services/SeedRequestProgressionService.php      ← edit: pickup record for seeded collected requests
   Mail/RequestStatusUpdated.php                   ← edit: attach PDF when status = ready
   Providers/AppServiceProvider.php                ← edit: register observer
 campusdesk/config/receipts.php                    ← new: identity, prefix, alphabet, timezone, formats
 campusdesk/resources/views/receipts/pickup.blade.php ← new
 campusdesk/database/migrations/                   ← 4 new migrations (§5)
-campusdesk/database/seeders/                      ← RequestTypeSeeder, SeedRequestProgressionService edits
+campusdesk/database/seeders/                      ← RequestTypeSeeder edit
 campusdesk/tests/Concerns/BuildsPickupScenario.php ← new: shared pickup fixture
 campusdesk/tests/Feature/                         ← new suites (§11)
 
@@ -209,8 +211,9 @@ would duplicate one fact in two columns that nothing forces to agree.
 
 1. **A request that becomes `ready` has exactly one receipt.** Enforced by minting inside the
    `ready` transition plus the unique index on `receipts.request_id`.
-2. **`collected` implies a pickup record.** After V1, the only code path to `collected` is
-   `PickupHandoverService`, which writes both in one transaction. Requests collected *before*
+2. **`collected` implies a pickup record.** No HTTP path reaches `collected` except
+   `PickupHandoverService`, which writes both in one transaction; the seeding path
+   (`SeedRequestProgressionService`) writes the same pair. Requests collected *before*
    V1 are the documented exception (§13).
 3. **The code is immutable.** No endpoint rewrites `code`. There is no regeneration path, by
    decision.
@@ -305,9 +308,9 @@ Return `{ message, pickup: PickupRecordResource }`.
 
 `GET /api/pickup/awaiting` — `ready` requests whose `pickup_department_id` is in the actor's
 departments. Fields per row: request id, document type + tier, `student_name`, matricule,
-`ready` date, `age_days`. Sorted oldest first by the `ready` status-history timestamp. Rows
-older than 30 days are flagged `aged: true`. **No code, no release action for ordinary
-staff.**
+`ready` date, `age_days`. Sorted oldest first by the most recent `ready` status-history
+timestamp (falling back to `updated_at` when a request has no `ready` history). Rows 30 days
+old or more are flagged `aged: true`. **No code, no release action for ordinary staff.**
 
 `student_name` is returned in the payload but **not displayed in the row** — the table shows
 document, matricule, ready date and age, and reveals the name on hover **and on keyboard
@@ -355,7 +358,7 @@ All endpoints use the existing conventions: `auth:sanctum` + `active_account`, B
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| `GET` | `/api/requests/{request}/receipt` | owner | `ReceiptResource` payload; 404 if none |
+| `GET` | `/api/requests/{request}/receipt` | owner, Super Admin | `ReceiptResource` payload; 404 if none |
 | `GET` | `/api/requests/{request}/receipt.pdf` | owner, Super Admin | `?format=a5\|a4\|a6` (default `a5`); `Content-Type: application/pdf`, inline disposition |
 | ~~`PATCH`~~ | ~~`/api/requests/{request}/collect`~~ | — | **Removed.** Route, controller method, frontend service and button all deleted |
 
@@ -411,8 +414,7 @@ Errors, all with the standard `{ "message": … }` shape:
 | Code unknown or belongs to another office | 404 | `No receipt found for your office.` |
 | Already handed over | 409 | `This document has already been handed over.` |
 | Not `ready` | 409 | `This request is not ready for collection.` |
-| Ordinary staff calls override | 403 | `You are not allowed to release documents without a receipt.` |
-| Override by a non-pickup admin | 403 | `Only the collection office's administrator can override.` |
+| Ordinary staff, or an admin of another department, calls override | 403 | `Only the collection office's administrator can override.` |
 
 Throttling: `throttle:30,1` on the lookup (brute-force surface), `throttle:60,1` elsewhere.
 
@@ -428,9 +430,9 @@ Throttling: `throttle:30,1` on the lookup (brute-force surface), `throttle:60,1`
   - **Download receipt** with format select (A5/A4/A6).
   - On `collected`: "Collected on 27 Nov 2026 at 14:32 — FET Records Office". The card stays;
     the receipt stays downloadable.
-- On `ready` only: one-line instruction — "Bring this receipt and your student ID to the
-  office above. If someone is collecting for you, they need the receipt and a photocopy of
-  your school ID."
+- On `ready` only: one-line instruction — "Bring this receipt and your student ID card to the
+  office above. If someone is collecting on your behalf, they need this receipt and a
+  photocopy of your student ID card."
 
 ### Staff — `PickupPage.vue` (routes `/staff/pickup` and `/dept-admin/pickup`)
 
@@ -440,7 +442,7 @@ rendered (from `user.staff_profile.admin_level`).
 - Top: **Verify receipt** panel (`components/pickup/PickupVerifyPanel.vue`) — one
   autofocused input, monospace, placeholder `CD-2026-4F7QK2`, Enter to submit. On success the
   panel expands into the identity, document, payment and office blocks with a single primary
-  **Hand over Document** button and a confirm step (`components/ui/BaseModal.vue`). On
+  **Hand over document** button and a confirm step (`components/ui/BaseModal.vue`). On
   `collected`, the panel renders a non-actionable "Already handed over on … by …" state.
 - Bottom: **Awaiting pickup** table (`components/pickup/PickupAwaitingTable.vue`) — document,
   matricule, ready date, age; **student name revealed on hover and keyboard focus** (a
@@ -454,8 +456,8 @@ rendered (from `user.staff_profile.admin_level`).
 - `AdminReferencesPage.vue` (request types): **Collection office** (department select) and
   **Collection instructions** (textarea) in the form; both shown in the row.
 - `AdminRequestsPage.vue` (request detail): `AdminPickupActions.vue` — office, receipt number
-  and handover state, with **Re-point collection office** and **Release document** actions,
-  hidden once `collected`.
+  and handover state, with **Move collection office** (the re-point action) and **Release
+  without receipt**, hidden once `collected`.
 
 ### Receipt document (`resources/views/receipts/pickup.blade.php`)
 
@@ -464,21 +466,25 @@ Single Blade template, inline CSS (dompdf does not run Tailwind), sizes driven b
 
 Contents, in order:
 
-1. Header — `UNIVERSITY OF BUEA` / `CampusDesk`, title **DOCUMENT COLLECTION RECEIPT**.
-   **Text-only in V1**; the logo asset is in progress and adding it later is a template
-   change, not a schema change.
+1. Header — `University of Buea` (the `receipts.university_name` default; not forced to upper
+   case) and `CampusDesk · Document collection`, with the title **Document collection
+   receipt** (visually upper-cased by the template CSS). **Text-only in V1**; the logo asset
+   is in progress and adding it later is a template change, not a schema change.
 2. Receipt no. (`CD-2026-4F7QK2`, large, mono) and issue date/time.
-3. **Student** — name, matricule, programme, faculty, department, level.
-4. **Document** — document type, tier, submitted date, ready date. **No internal request id**:
-   the receipt number is the only reference the student or staff ever quote.
-5. **Payment** — table of payments (date, type, provider reference, amount), then **Total
-   paid** and currency. Whole XAF, `number_format`, no decimals.
+3. **Student** — name, matricule, programme, faculty. (Department and level are in the lookup
+   payload, not on the printed receipt.)
+4. **Document** — document type, tier, ready date. **No submitted date and no internal
+   request id**: the receipt number is the only reference the student or staff ever quote.
+5. **Payment** — table of payments (payment type, provider reference, date, amount), then
+   **Total paid** and currency. Whole XAF, `number_format`, no decimals.
 6. **Collection office** — office name and `collection_instructions`.
 7. **Instructions** — bring this receipt and your student ID; if a representative collects,
-   they must present this receipt and a photocopy of your school ID.
-8. **Office stamp** — bordered, empty box labelled "Office stamp".
-9. Footer — "Valid only when presented at the office named above. Staff verify this receipt
-   number in CampusDesk." + generation timestamp.
+   they must present this receipt and a photocopy of your school ID; do not share a
+   photograph of the receipt with anyone who is not collecting the document.
+8. **Office stamp** — dashed-border box labelled "Office stamp", carrying the note "Staff
+   verify this receipt number in CampusDesk before releasing the document."
+9. Footer — "This receipt authorises collection of the document named above, at the office
+   named above, and only for the student named above." + generation timestamp.
 
 No signature line (decided). All dates rendered in `config('receipts.timezone')`
 (`Africa/Douala`, UTC+1) regardless of the app's UTC default, formatted `27 Nov 2026, 14:32`.
@@ -503,6 +509,7 @@ always A5.
 - **PII stays out of broadcast payloads** — the existing outbox envelope is unchanged; the
   frontend invalidation refetches over authenticated endpoints.
 - **PDF access**: owning student or Super Admin (support). Not other students, not other staff.
+  The JSON receipt endpoint uses the same owner-or-Super-Admin rule.
 - **Every privileged mutation is attributable**: override and re-point both record an actor, a
   reason, and a timestamp; handovers record actor + office + time.
 - **Downloaded PDFs are not secrets**: they contain the code, which is the only secret, but it
@@ -607,8 +614,9 @@ assert sets, as the existing tests do.
   fixtures it must also create a `pickup_records` row with a staff actor from the pickup
   department, otherwise seeded demos show `collected` without a handover.
 - **`php artisan receipts:backfill {--dry-run}`** — for every `ready` request without a
-  receipt, mint one; skip `collected` entirely; print a table of what was created; safe to run
-  repeatedly. Must run once after deploy, before staff start releasing.
+  receipt, mint one; skip `collected` entirely; report how many receipts it issued
+  (`--dry-run` reports the count without writing); safe to run repeatedly. Must run once
+  after deploy, before staff start releasing.
 
 ---
 
@@ -707,7 +715,7 @@ rows; the admin stats endpoint keeps its current definition until V2.
 |---|---|---|
 | 1 | Approve `barryvdh/laravel-dompdf`? | **Approved.** It is the only option that supports the emailed attachment |
 | 2 | Student name in the awaiting list | **Excluded from the row, revealed on hover.** The API returns `student_name`; the table shows document, matricule, ready date and age, and reveals the name on hover **and on keyboard focus**. The name is in the payload — hover is a visual courtesy, not a control |
-| 3 | Receipt header | **Text-only** (`UNIVERSITY OF BUEA` / `CampusDesk`) for V1; the logo asset is in progress and is deferred |
+| 3 | Receipt header | **Text-only** (`University of Buea` / `CampusDesk`) for V1; the logo asset is in progress and is deferred |
 | 4 | Super Admin PDF access | **Granted** for support |
 | 5 | Override identification | **Select the row, retype the matricule** (§6.6) |
 | 6 | Request reference on the receipt | **Receipt number alone**; the internal request id is not printed |
@@ -718,13 +726,15 @@ No open questions remain.
 
 ## 18. Implementation record
 
-Built as specified, on `feat/pickup-receipts`, one commit per task. Notes worth keeping:
+Built as specified on 28 November 2026, on `feat/pickup-receipts`, one commit per task. Notes
+worth keeping:
 
 - **Deviations:** none in behaviour. Three implementation choices are worth recording:
   a `ReceiptDocument` service builds the receipt payload once for the JSON endpoint, the PDF
   and the email attachment; `receipts:backfill` is a command rather than a migration step;
-  and `RequestReceiptObserver` only fires on Eloquent model events, so a mass update to
-  `ready` would skip issuance (documented in `ReceiptIssuanceTest`).
+  and `RequestReceiptObserver` only fires on Eloquent model events, so a request created
+  already `ready` (and any mass update to `ready`) skips issuance — the
+  `created already ready` case is covered in `ReceiptIssuanceTest`.
 - **Three defects caught by testing and the browser pass, not by review:**
   `status_history.changed_at` is not cast, so rendering `receipt.ready_at` for a genuinely
   approved request threw — found by the end-to-end test that approves through the API and
@@ -738,8 +748,9 @@ Built as specified, on `feat/pickup-receipts`, one commit per task. Notes worth 
   families and a one-page receipt is 1.1 MB; a mail sandbox dropped the part silently while
   the body still claimed it was attached. Subsetting brings it to 32 KB, and
   `ReceiptPdfTest` fails if it grows past 200 KB.
-- **Not yet verified:** the manual verification script has not been run in a browser; it is
-  deferred to the T21 staging pass. Pint has not been run locally (requires PHP ^8.3; the
-  machine has 8.2.12).
-- **Release step still outstanding:** run `php artisan receipts:backfill` on staging after
-  deploying, before staff begin releasing documents.
+- **Status at 28 November 2026 — not yet verified:** the manual verification script had not
+  been run in a browser; it was deferred to the T21 staging pass. Pint had not been run
+  locally (requires PHP ^8.3; the machine has 8.2.12). Track T21 in
+  [tasks/todo.md](../tasks/todo.md).
+- **Release step still outstanding at 28 November 2026:** run `php artisan receipts:backfill`
+  on staging after deploying, before staff begin releasing documents.

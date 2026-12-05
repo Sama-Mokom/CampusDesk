@@ -15,7 +15,7 @@ Plan: [tasks/plan.md](plan.md) · Spec: [Docs/SPEC_PICKUP_RECEIPTS.md](../Docs/S
 | T17–T18 (student collect path removed) | ✅ Done |
 | T19 (backfill command) | ✅ Done |
 | T20 (documentation) | ✅ Done |
-| T21 (release preparation) | ⬜ Outstanding: staging deploy, `receipts:backfill`, browser pass over the manual script in `tasks/plan.md` |
+| T21 (release preparation) | ⬜ Outstanding: `receipts:backfill` and the browser pass. Staging deployed `4bd4f26` on 3 December 2026 with migrations applied. |
 
 Every task must leave the test suites green. Backend tasks run
 `php artisan test --filter=<Focus>` while working and the full `php artisan test` before
@@ -507,11 +507,12 @@ exist.
 **Description:** Staging deployment checks and the post-deploy backfill.
 
 **Acceptance criteria:**
-- [ ] `php artisan migrate --force`, then `receipts:backfill --dry-run`, review, then run it
-- [ ] The manual verification script passes against staging over the SSH tunnel
+- [x] Staging deployed `4bd4f26` on 3 December 2026; `migration_step_completed=true`
+- [ ] `receipts:backfill --dry-run`, review, then run it
+- [ ] The manual verification script passes against staging over a loopback port forward (Session Manager, or SSH as the rollback path)
 - [ ] Rollback documented: the tables are additive and the previous image returns the old
       collect endpoint
-- [ ] `Docs/HANDOFF.md` records the backfill as a required deploy step
+- [x] `Docs/HANDOFF.md` records the backfill as a required deploy step
 
 **Verification:** Staging smoke test; CI green.
 

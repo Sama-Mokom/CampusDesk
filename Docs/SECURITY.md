@@ -1,10 +1,10 @@
 # CampusDesk — Security Documentation
 
-**Last reviewed:** 29 November 2026
+**Last reviewed:** 4 December 2026
 
 ## Authentication Mechanism
 
-**Laravel Sanctum 4.x, Bearer token mode** (not cookie/session mode).
+**Laravel 13.44.1 with Sanctum 4.x, Bearer token mode** (not cookie/session mode); PHP `^8.2` with the runtime and `platform.php` pinned to 8.3.
 
 - Tokens issued via `$user->createToken('auth_token')->plainTextToken` on login/register
 - Tokens stored hashed in `personal_access_tokens` table
@@ -27,7 +27,7 @@
 
 - `users.disabled_at` is the authoritative account-state field; `null` means enabled.
 - Login adds `disabled_at = null` to the credential lookup while retaining Laravel's generic authentication-failure response.
-- Every protected API route except logout runs `active_account` immediately after `auth:sanctum`. A disabled account that still presents an otherwise valid token receives HTTP 403 with code `ACCOUNT_DISABLED`.
+- Every authenticated API route except `POST /api/logout` and the broadcasting-auth endpoint runs `active_account` immediately after `auth:sanctum`. A disabled account that still presents an otherwise valid token receives HTTP 401 with code `ACCOUNT_DISABLED`. Disablement deletes that account's tokens, so the residual case is a token issued after `disabled_at` was set out-of-band; the broadcasting-auth route does not run `active_account`.
 - Super Admins use explicit `PATCH /api/admin/users/{user}/disable` and `/enable` transitions. Disablement is transactional: it locks the user, blocks self-disable, protects the last enabled Super Admin, rotates the remember token, removes Sanctum and reset tokens, and writes an audit event.
 - Enablement is idempotent and does not recreate credentials. The user must authenticate again.
 - Super Admin demotion and deletion count only enabled Super Admins when enforcing the last-administrator invariant.
@@ -39,7 +39,7 @@
 Three layers, in order of enforcement:
 
 1. **Route middleware** (`student`, `staff`, `dept_admin`, `super_admin`) — coarse role gating at the routing layer
-2. **Form Request `authorize()`** — per-endpoint role checks using `$this->user()->role` directly (NOT `Gate::allows()`, which is unreliable in the stateless API context)
+2. **Form Request `authorize()`** — per-endpoint role checks. Most call `$this->user()->role` directly rather than `Gate::allows()`, to avoid guard-resolution surprises in the stateless API; `UpdateStageStatusRequest` still uses `Gate::allows('is_staff')` and behaves correctly in the stage lifecycle.
 3. **Controller-level ownership/business-rule checks** — e.g., `RequestController::show()` checks `$request->student_id === Auth::id() || Auth::user()->role === 'staff'`; `RequestStageController::claim()` checks department membership and predecessor-stage approval
 
 The department-admin gate and middleware both use `is-dept-admin`. The protected department-admin routes are active.
@@ -67,6 +67,16 @@ The department-admin gate and middleware both use `is-dept-admin`. The protected
 - No direct public URL ever exposes an attachment
 - `AttachmentStorageTest` covers authorized and denied roles, missing physical files, failed-write rollback, and cleanup after a partial multi-file write
 
+## Pickup, Receipt, and Collection Access
+
+- A student can download only the receipt for their own request: `GET /api/requests/{request}/receipt` and `/receipt.pdf` allow the owning student or a Super Admin acting in support. The PDF format is restricted to the configured `a5`, `a4`, or `a6` values; any other value is rejected with HTTP 422 (`ReceiptController`, `config/receipts.php`).
+- Receipt codes are six-character Crockford base32 values with the ambiguous `I`, `L`, `O`, and `U` removed. Only the code is stored; the printed `{prefix}-{year}-{code}` label is derived, so the year and printed date cannot disagree.
+- Counter lookup (`GET /api/pickup/receipts/{code}`) is staff-only and returns the receipt only when the authenticated staff member belongs to the request's `pickup_department_id`; a receipt from another office returns 404 rather than revealing that it exists.
+- Handover (`POST /api/pickup/handovers`) runs in a transaction and locks the request row. It requires a matching receipt code, the collection office's staff membership, `status = ready`, and no existing pickup record. The same lock and one-record rule apply to the override path.
+- Override (`POST /api/pickup/handovers/override`) is deliberately narrower: the collection office's department admin (primary department only) or a Super Admin, with a 10–500 character reason. It records `is_override` and `override_reason` on `pickup_records`, a parent `status_history` entry, and a student notification; it does not create an `administrative_actions` row.
+- Re-pointing a request's collection office (`PATCH /api/admin/requests/{request}/pickup-office`) is Super Admin-only, requires a reason, refuses a collected request with HTTP 409, and writes an `administrative_actions` record before notifying the student.
+- The awaiting list (`GET /api/pickup/awaiting`) is read-only and scoped to the staff member's departments. It exists so the counter can see what is in the drawer without becoming a way to release a document without a receipt.
+
 ## API Security Measures
 
 ### Rate Limiting
@@ -74,17 +84,21 @@ The department-admin gate and middleware both use `is-dept-admin`. The protected
 | Route group | Limit | Reasoning |
 |---|---|---|
 | `POST /api/register` | 5/minute (`throttle:5,1`) | Prevents account creation abuse |
-| `POST /api/login` | 5/minute (`throttle:5,1`) | Prevents credential-stuffing/brute-force |
-| `POST /api/requests` | 10/minute (`throttle:10,1`) | Multiple DB writes per call |
-| `GET /api/requests`, `GET /api/requests/{id}` | 60/minute (`throttle:60,1`) | Read-only, lower risk |
-| Staff routes (`/stages`, `/claim`, `/resolve`) | 60/minute | Standard limit |
+| `POST /api/login` | 5/minute (`throttle:5,1`, plus the per-email/IP limiter in `LoginRequest`) | Prevents credential-stuffing/brute-force |
+| `POST /api/requests` | 30/minute (`throttle:30,1`) | Multiple DB writes and possible attachments per call |
+| `PATCH /api/requests/{docRequest}/tier`, `POST /api/requests/{docRequest}/payments`, `POST /api/requests/{docRequest}/payments/{payment}/verify` | 30/minute | Payment-session writes and provider calls |
+| `GET /api/requests`, `GET /api/requests/{id}`, receipts, notifications | 60/minute (`throttle:60,1`) | Read-only, lower risk |
+| Staff routes (`/stages`, `/stages/my-cases`, `/claim`, `/resolve`) | 60/minute | Standard limit |
+| `GET /api/pickup/receipts/{code}` | 30/minute | Code lookup at the counter; signature-free but office-scoped |
+| Pickup handover, override, and awaiting list | 60/minute | Counter operations, protected by the row lock and office scope |
 | Super Admin routes (`/api/admin/*`) | 60/minute | Protected management and oversight |
+| `POST /api/webhooks/payments/{provider}` | 120/minute | Provider callbacks; the signature check is the authorization control |
 | Email verification routes | 6/minute | Breeze default |
-| `GET /api/attachments/{id}` | No explicit rate limit | ⚠️ See gaps below |
+| `GET /api/attachments/{id}` | No explicit route limit | ⚠️ See gaps below |
 
 ### Input Validation
 
-All mutating endpoints use Form Request classes (`StoreRequestRequest`, `UpdateStageStatusRequest`) or inline `$request->validate()` (registration). Validation includes:
+Mutating endpoints validate through Form Request classes (`StoreRequestRequest`, `UpdateStageStatusRequest`, and the pickup requests) or inline `$request->validate()` (registration, payments, admin, notifications). Validation includes:
 - `exists:` rules for all foreign key references
 - `mimes:` and `max:` rules for file uploads
 - `in:` rules for enum fields (`status`, `level`)
@@ -102,6 +116,17 @@ Configured in `config/cors.php`:
 ```
 
 `HandleCors` middleware explicitly prepended in `bootstrap/app.php` to guarantee it runs before any other middleware.
+
+## Payment Security
+
+- Provider credentials and webhook secrets are read only from environment configuration (`config/payments.php`); none are committed. The default driver is `fake`, which is the local and staging default until live provider credentials are provisioned.
+- The only public payment route is `POST /api/webhooks/payments/{provider}` (120/minute). `PaymentWebhookController` verifies the provider-specific signature before it looks up or writes a payment.
+  - **Fapshi** compares the `x-wh-secret` header against `FAPSHI_WEBHOOK_SECRET` with `hash_equals`.
+  - **Notch Pay** verifies `X-Notch-Signature` as an HMAC-SHA256 of the raw request body under `NOTCH_WEBHOOK_SECRET`, also with `hash_equals`.
+- **Fail-open warning:** both gateways return `true` from `verifyWebhookSignature()` when their webhook secret is empty. The `fake` driver also returns `true` unconditionally. That keeps local and test runs working, but an unset secret is not verification, and `fake` is not an authorization control. A deployment must set the provider secret before switching `PAYMENT_PROVIDER` away from `fake`, and `fake` must never serve as the public provider.
+- The webhook body is not trusted for status. The handler extracts only the reference, then `PaymentService::syncStatus()` re-queries the provider's authoritative status. `syncStatus()` locks the payment and request rows with `lockForUpdate()`, returns immediately for terminal payments, and releases an `awaiting_payment` request only on a successful provider result.
+- `payments.external_id` is unique, and `(provider, provider_transaction_id)` is unique. Student-initiated payment, verification, and tier-switch routes require the authenticated student to own the request; a tier must belong to the request's document type and can change only while `awaiting_payment`.
+- The `payments` log records Fapshi request payloads and gateway response payloads (daily, `storage/logs/payments.log`, 30 days). Fapshi logs truncate the payer phone, but payloads still contain the student email and provider response data, so these logs are treated as sensitive operational data.
 
 ## Data Integrity / Concurrency Security
 
@@ -131,9 +156,13 @@ PHPUnit regression tests in `SequentialRoutingPreservationTest` lock this behavi
 
 9. **`personal_access_tokens` table is manually migrated** — Sanctum tokens are stored in `personal_access_tokens` via migration `2026_04_12_232151_create_personal_access_tokens_table`. This is redundant with Sanctum's own migration. Verify this does not cause conflicts (no issues observed in practice).
 
-10. **Staging remains private and single-hosted** — access is still through an SSH tunnel and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
+10. **Staging remains private and single-hosted** — access is through a loopback port forward (Session Manager, with source-restricted SSH retained as the rollback path) and deployments have planned downtime. Encrypted, versioned off-host recovery, download verification, freshness monitoring, and isolated database/attachment/backend-image restores have been proven; automatic failover and destructive live restoration have not. The account-security release and credential remediation were successfully applied on 9 October 2026. DNS and HTTPS remain required before public exposure.
 
-11. **Frontend runtime image carries six HIGH `libxml2` advisories** — the base tag `nginx:alpine` is Alpine 3.24.4 with `libxml2 2.13.9-r3`; the fixes are `2.13.9-r4/r5`. The package arrives through nginx and is not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. The tag is already at its newest digest, so no digest bump could fix it; `Frontend/Dockerfile` pins `libxml2=2.13.9-r5` in the runtime stage instead. Release `6de2f36` carried the pin, the release gate passed, and the scan closed the `campusdesk/frontend` issue once that release became the deployed digest. `[security] container findings in base image nginx:alpine` stays open by design: it tracks the upstream tag, which still ships the vulnerable package, and closes when nginx republishes against the fixed Alpine revision.
+11. **Frontend runtime image carries HIGH findings in base OS packages** — the digest-pinned `nginx:alpine` base predates the Alpine revisions that fix six `libxml2` advisories (`2.13.9-r4/r5`), `busybox`/`busybox-binsh`/`ssl_client` (`CVE-2026-140044`), and `libcrypto3`/`libssl3` (`CVE-2026-107494`, `CVE-2026-124709`). The packages arrive through nginx and are not reachable from this application, which serves static assets and proxies `/api` and never parses untrusted XML. `Frontend/Dockerfile` pins the fixed revisions in the runtime stage; the pins fail loudly if Alpine prunes a revision. Release `6de2f36` carried the libxml2 pin, the release gate passed, and the scan closed the `campusdesk/frontend` issue once that release became the deployed digest. `[security] container findings in base image nginx:alpine` stays open by design: it tracks the upstream tag, which still ships the vulnerable packages, and closes when nginx republishes against the fixed Alpine revision.
+
+12. **Payment webhook verification fails open when a secret is unset** — `FapshiGateway` and `NotchPayGateway` return `true` from `verifyWebhookSignature()` when their configured webhook secret is empty, and `FakePaymentGateway` returns `true` unconditionally. That keeps local and test runs working, and the handler still re-queries the provider's authoritative status, but the signature check itself is absent. Configure `FAPSHI_WEBHOOK_SECRET` or `NOTCH_WEBHOOK_SECRET` before switching `PAYMENT_PROVIDER` from `fake`; an unset secret must never be treated as verified in a public deployment, and `fake` must never be the public provider.
+
+13. **Payment logs contain payer and provider data** — the daily `payments` log records Fapshi request payloads (including the student email) and gateway response payloads for 30 days. Fapshi phone numbers are truncated in direct-push request logs, but there is no application-level redaction of the remaining payload. Treat `storage/logs/payments.log` as restricted operational data.
 
 ## Staging Credential Remediation
 
@@ -150,7 +179,7 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 - GitHub obtains short-lived AWS credentials through OIDC; no long-lived AWS key or SSH private key is stored in GitHub.
 - The deployment role trust policy is limited to the repository's protected `staging` environment.
-- Its permissions are limited to describing the two CampusDesk ECR repositories, invoking the exact restricted SSM document on the exact staging instance, and polling that command.
+- Its permissions are limited to describing the two CampusDesk ECR repositories, reading the release and staging parameters (`/campusdesk/releases/*`, `/campusdesk/staging/latest`, `/campusdesk/staging/last-deployed-sha`), invoking the exact restricted SSM document on the exact staging instance, and polling that command.
 - The custom SSM document validates a full release SHA and exact backend/frontend digest references, then calls only the fixed root-owned `/usr/local/sbin/campusdesk-deploy` script.
 - Deployments require a manual workflow dispatch and protected-environment approval and are serialized without cancelling an active deployment.
 - The EC2 runtime role can pull from the two ECR repositories and register with Systems Manager; it cannot push registry content.
@@ -160,13 +189,13 @@ The 9 October 2026 staging execution retained three role personas with separate 
 
 ## Container and Dependency Vulnerability Scanning
 
-**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (46 tests). The release gate in `ci.yml` is unchanged; the only addition there is the `security-scan-helper` job that runs those tests.
+**Status:** implemented. The scheduled scan is [`.github/workflows/security-scan.yml`](../.github/workflows/security-scan.yml); the decision logic it delegates to is [`.github/scripts/security_scan/scan.py`](../.github/scripts/security_scan/scan.py), covered by [`.github/scripts/security_scan/tests/test_scan.py`](../.github/scripts/security_scan/tests/test_scan.py) (46 tests). The release gate in `ci.yml` scans published images, and since 3 December 2026 the pull-request image build also passes `scan: true` (`validate-images`), so a base-image finding fails the pull request before merge. The `security-scan-helper` job in `ci.yml` runs the helper tests.
 
 ### Why a schedule exists alongside the release gate
 
 Container base images are pinned by digest, so the OS packages inside them are frozen until someone rebuilds against a newer base. The existing Trivy steps in `ci.yml` run only when a PR builds an image or when `development` publishes one, which means a CVE fixed upstream can sit inside a digest-pinned image indefinitely and is discovered the next time someone opens a pull request.
 
-A worked example: the frontend runtime image `nginx:alpine@sha256:b50897…` still carries Alpine 3.24.4 with `libxml2 2.13.9-r3`, which has six HIGH advisories fixed in `2.13.9-r4/r5`. Nothing about that image changed — the pin guarantees it cannot change — so a release-time gate can only report it after the fact.
+A worked example: the digest-pinned `nginx:alpine` base lagged the Alpine revision that carries the `libxml2`, `busybox`, and OpenSSL fixes. Nothing about that image changed — the pin guarantees it cannot change — so a release-time gate can only report it after the fact. When the tag had not been rebuilt, `Frontend/Dockerfile` pinned the fixed package revisions in the runtime stage.
 
 The scheduled scan answers a different question: *what changed upstream since we last built?*
 
@@ -206,7 +235,7 @@ The `resolve-release` output carries repository, digest and release only — nev
 - `workflow_dispatch` inputs: `report_issues` (default `true`) and `include_unfixed` (default `false`, which becomes `ignore-unfixed: true`).
 - `concurrency: security-scan` with `cancel-in-progress: false`: a second run queues instead of aborting a scan midway.
 - `severity: CRITICAL,HIGH`, `vuln-type: os,library`, `scanners: vuln` — matching the release gate, so both surfaces agree on what counts as actionable.
-- Findings never fail a run (`exit-code: '0'`). A red run means the scan itself could not run: an unreachable tag, a missing deployment record, a failed `gh` call. That deserves a different reaction from a vulnerability.
+- In the scheduled workflow, findings never fail a run (`exit-code: '0'`). A red run means the scan itself could not run: an unreachable tag, a missing deployment record, a failed `gh` call. That deserves a different reaction from a vulnerability. The separate pull-request scan below does block.
 - Pull requests scan the images they build: `validate-images` passes `scan: true` to the reusable build, so a base-image finding fails the pull request instead of the `development` push that follows the merge. That step blocks on purpose — it is the release gate moved earlier, where the fix can still be reviewed before landing.
 - Each job writes its findings table to the run summary before it touches GitHub, so a run without issue reporting is still a readable report.
 - The raw Trivy JSON is kept as a `security-scan-*` artifact for 30 days.
@@ -221,7 +250,7 @@ The `resolve-release` output carries repository, digest and release only — nev
   - `[security] container findings in base image nginx:alpine`
   - `[security] dependency findings in Frontend/package-lock.json`
 - Build-stage subjects (`node:26-alpine`, `composer:2`) never open an issue: their findings are in the run summary only, and any issue they already had is retired with a note. Only artifacts that run belong in the alert queue.
-- The subject-level model replaced per-package issues on 3 December 2026: one Alpine advisory wave touches five packages across four images, which per-package issues turned into twenty notifications for three CVEs.
+- The subject-level model replaced per-package issues on 3 December 2026: one Alpine advisory wave touched five packages across four images, which per-package issues turned into 24 issues for three CVEs.
 - Each body carries a hidden state marker: a subject-wide fingerprint over every advisory id, installed version, fixed version and severity, plus a hash of the context the body states. The next scan compares them:
   - title absent → create the issue;
   - both unchanged → do nothing, not even a comment;
@@ -244,7 +273,7 @@ Because the images are digest-pinned, an OS finding in tier 1 or 2 has exactly t
 
 Dependabot tracks the docker, Composer and npm ecosystems for this repository, so a tier 2 digest or tier 3 lockfile finding usually arrives as a weekly pull request, and taking it is the same change. Only the tier 1 sequence — publish, then deploy — stays manual.
 
-Keeping the bases moving is part of the process, not an afterthought. When a scan reports `Base drift: stale`, the digest bump is the fix. When the tag has not moved for weeks — `nginx:alpine` stayed on its 25 November digest for eight days while Alpine published `busybox` and OpenSSL fixes — the explicit package pin is the only lever, and it is removed once the base republishes. The issue states which case applies, and the run raises a warning annotation for every stale base so it is visible without reading the summary.
+Keeping the bases moving is part of the process, not an afterthought. When a scan reports `Base drift: stale`, the digest bump is the fix. When the tag has not moved for more than a week — `nginx:alpine` stayed on its 25 November digest while Alpine published `busybox` and OpenSSL fixes — the explicit package pin is the only lever, and it is removed once the base republishes. The issue states which case applies, and the run raises a warning annotation for every stale base so it is visible without reading the summary.
 
 ### Dependency update policy
 
@@ -260,7 +289,7 @@ Ignore rules also apply to Dependabot's security-update pull requests, which is 
 
 Identical severities carry very different reachability, so every issue carries an exposure note chosen per subject:
 
-- **`nginx:alpine`, `campusdesk/frontend`** — serves static assets and proxies `/api`; it does not parse untrusted XML or run application code. A `libxml2` advisory here has near-zero reachable surface.
+- **`nginx:alpine`, `campusdesk/frontend`** — serves static assets and proxies `/api`; it does not parse untrusted XML or run application code. The `libxml2`, `busybox`, and OpenSSL advisories here have near-zero reachable surface.
 - **`campusdesk/backend`, `php:8.3-apache`** — runs the public API. A CRITICAL or HIGH finding in PHP, OpenSSL or libc is reachable and is urgent.
 - **`node:26-alpine`, `composer:2`** — build-stage only; not shipped. A compromise of the build image can still alter the artifact, so it is not ignored.
 
@@ -269,7 +298,7 @@ The note is written into the issue so that no alert reads as equally urgent as e
 ### Operating the scan
 
 1. **First week:** dispatch with `report_issues=false` and read the summary tables. Nothing is filed and nothing is closed; the point is to measure the noise before it becomes a backlog.
-2. **Then:** let the schedule run. Issues open with one per finding, dedupe on later runs, and close themselves when a scan comes back clean.
+2. **Then:** let the schedule run. Issues are created one per subject, update only when the finding set changes, refresh silently when only the scan context changes, and close themselves when a scan comes back clean.
 3. **Monthly:** dispatch with `include_unfixed=true` for the unfiltered view. Findings with no fix yet are hidden by default so the issues stay actionable, but they are not invisible.
 4. **Re-running:** dispatch the workflow at any time; `report_issues=false` is the safe way to look without touching the issue list.
 5. **Inactivity:** GitHub disables a schedule after 60 days of repository inactivity. A manual dispatch re-arms it, and the release gate still runs on every pull request in the meantime.
@@ -314,4 +343,3 @@ CampusDesk enforces a defense-in-depth model to prevent sensitive technical data
 
 - **AI support:** External models must never receive passwords, bearer tokens, attachments, or unredacted personal data. AI tools must be read-only and allowlisted; all workflow changes remain human-authorized API actions. Human escalation transcripts require role-scoped access and retention rules.
 - **Outbound Webhooks / Third-Party Consumers:** Any future external webhook delivery will require per-consumer shared secrets, HMAC signatures, timestamp/replay protection, idempotency keys, bounded retries, and delivery audit logs.
-- **Payments:** Provider credentials and webhook secrets belong only in environment configuration. Webhook verification precedes any database write; provider transaction IDs must be unique; payment state changes must be idempotent, locked, logged, and never trusted from the browser redirect alone.

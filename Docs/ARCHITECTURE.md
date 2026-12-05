@@ -1,6 +1,6 @@
 # CampusDesk — System Architecture
 
-**Last reviewed:** 21 October 2026
+**Last reviewed:** 4 December 2026
 
 ## Overall Architecture
 
@@ -8,7 +8,7 @@ CampusDesk is a **decoupled SPA + REST API** architecture with real-time push in
 
 ```
 ┌─────────────────────────┐         ┌─────────────────────────────┐
-│   Vue 3 SPA             │  HTTP   │   Laravel 12 API            │
+│   Vue 3 SPA             │  HTTP   │   Laravel 13 API            │
 │   Frontend/src/         │ ──────► │   campusdesk/               │
 │   localhost:5173        │  JSON   │   127.0.0.1:8000            │
 │                         │◄─────── │                             │
@@ -80,16 +80,16 @@ The deployment is automated after a manual workflow dispatch and protected-envir
 
 ## Frontend Architecture
 
-The presentation architecture features a shared `components/ui` layer, `components/layout/AuthLayout.vue`, domain components, and guarded nested pages for each role. The role views are layout hosts containing `RouterView`; page-scoped composables load only the data needed by the selected URL. Existing service modules and singleton `useAuth` remain in place. Real-time updates are coordinated via `useRealtime` composable and `realtimeManager`.
+The presentation architecture features a shared `components/ui` layer, `components/layout/AuthLayout.vue`, role-specific domain components, and guarded nested pages for each role. The role views are layout hosts containing `RouterView`; page-scoped composables load only the data needed by the selected URL. Existing service modules and singleton `useAuth` remain in place. Real-time updates are coordinated via `useRealtime` composable and `realtimeManager`.
 
 - **Framework:** Vue 3 with Composition API and `<script setup>`
 - **Language:** TypeScript (strict mode)
 - **Build tool:** Vite 6
-- **Styling:** Tailwind CSS 3.x + DaisyUI 5.x
+- **Styling:** Tailwind CSS 3.x; daisyUI 5 is installed but intentionally disabled in `tailwind.config.js`
 - **Routing:** Vue Router 4 (HTML5 history mode)
 - **HTTP client:** Axios 1.x with request/response interceptors
 - **WebSocket client:** Laravel Echo 2.x + Pusher JS 8.x
-- **State management:** No Pinia/Vuex — singleton composable pattern (`useAuth`, `useRealtime`)
+- **State management:** No Pinia/Vuex — singleton composable pattern (`useAuth`, `useRealtime`, `useTheme`, `usePickup`)
 - **Auth token storage:** `localStorage` (token + user object)
 - **Test runner:** Vitest 2.x with `@vue/test-utils`
 
@@ -99,12 +99,16 @@ Frontend/
 ├── src/                           ← THE REAL VUE SPA (all development happens here)
 │   ├── main.ts                    ← app bootstrap
 │   ├── App.vue                    ← root component, logout handler, user sync, notification bell
-│   ├── style.css                  ← global styles
+│   ├── style.css                  ← global styles and light/dark theme tokens
 │   ├── types/
 │   │   └── index.ts               ← ALL TypeScript interfaces (single source of truth)
+│   ├── utils/
+│   │   └── error.ts               ← shared API-error normalisation
 │   ├── composables/
 │   │   ├── useAuth.ts             ← token + user state management
 │   │   ├── useRealtime.ts         ← scope-bound WebSocket invalidation & reconnect listeners
+│   │   ├── useTheme.ts            ← light/dark preference and document-class sync
+│   │   ├── usePickup.ts           ← counter lookup, handover, override and awaiting list
 │   │   ├── useStudentRequests.ts  ← student list/detail state
 │   │   └── admin/                 ← page-scoped admin state
 │   ├── services/
@@ -114,6 +118,7 @@ Frontend/
 │   │   ├── realtime.ts            ← RealtimeManager singleton, deduplication & watermark tracker
 │   │   ├── requests.ts            ← student request API calls
 │   │   ├── stages.ts              ← staff stage API calls
+│   │   ├── pickup.ts              ← receipt lookup and counter handover APIs
 │   │   ├── notifications.ts       ← in-app notification API calls
 │   │   ├── deptAdmin.ts           ← department oversight/reassignment
 │   │   ├── admin.ts               ← Super Admin APIs
@@ -127,36 +132,43 @@ Frontend/
 │   │   ├── StaffView.vue          ← staff layout + nested RouterView
 │   │   ├── DeptAdminView.vue      ← department-admin layout + RouterView
 │   │   ├── SuperAdminView.vue     ← Super Admin layout + RouterView
+│   │   ├── PickupPage.vue         ← shared counter page (/staff/pickup, /dept-admin/pickup)
 │   │   ├── student/               ← overview, list, create, detail pages
 │   │   ├── staff/                 ← overview, queue, active-case pages
 │   │   ├── dept-admin/            ← overview and department-work pages
 │   │   └── admin/                 ← overview, requests, users, references, history
 │   └── components/
-│       ├── student/               ← request form and request card
+│       ├── layout/AuthLayout.vue  ← shared login/register shell
+│       ├── student/               ← request form/card, payment panel, receipt card
 │       ├── staff/                 ← case card and resolution workspace
-│       ├── admin/                 ← shared admin fields, pagination, audit, delete dialog
-│       ├── ui/                    ← modal, icons, headers, skeletons, empty states
+│       ├── pickup/                ← verify panel, awaiting table, override dialog
+│       ├── admin/                 ← shared admin fields, pagination, audit, delete dialog, pickup actions
+│       ├── ui/                    ← modal, badge, callout, icons, headers, skeletons, empty states
 │       ├── DocumentViewer.vue     ← blob URL file viewer (WIRED)
 │       ├── RequestTimeline.vue    ← stage progression display
 │       ├── NotificationBell.vue   ← notification bell (wired to API + real-time invalidation)
 │       ├── StatusBadge.vue        ← coloured status pill
-│       └── LevelBadge.vue         ← student level display
+│       ├── TierBadge.vue          ← service-tier pill
+│       ├── LevelBadge.vue         ← student level display
+│       └── ThemeToggle.vue        ← light/dark switch
 ├── package.json                   ← Vue/Vite project (correct — use this)
-├── vite.config.js                 ← Vite config with @ alias → src/
-└── tailwind.config.ts             ← Tailwind config
+├── vite.config.js                 ← Vite config with @ alias → src/ and Vitest config
+└── tailwind.config.js             ← Tailwind config (tailwind.config.ts re-exports it)
 ```
 
 All frontend application code is contained in `Frontend/src/`; the project is a Vue/Vite SPA.
 
 ## Backend Architecture
 
-- **Framework:** Laravel 12
-- **Language:** PHP `^8.2`; verified container runtime PHP 8.3
+- **Framework:** Laravel 13.44.1
+- **Language:** PHP `^8.2` with Composer `platform.php` 8.3.0; container runtime PHP 8.3 (Apache)
 - **Auth:** Laravel Sanctum 4.x (Bearer token mode)
-- **WebSockets / Broadcasting:** Laravel Reverb + private channel authorization
+- **WebSockets / Broadcasting:** Laravel Reverb 1.14 + private channel authorization
 - **Queue:** Database driver (`jobs` table) with dedicated `default` and `realtime` queues
-- **Mail:** SMTP via Mailtrap (development)
+- **Mail:** SMTP or log mailer depending on environment (Mailtrap-compatible in development)
 - **File storage:** Laravel Storage facade (explicit local disk, `storage/app/private/attachments/`)
+- **Payments:** Provider-interface gateways (`fake`, `fapshi`, `notchpay`) behind `PaymentGatewayManager`
+- **Receipts:** `barryvdh/laravel-dompdf` 3.1.2 for A5/A4/A6 PDFs
 - **ORM:** Eloquent with relationships, observers, and model events
 
 ### Backend Structure
@@ -165,33 +177,48 @@ campusdesk/
 ├── app/
 │   ├── Console/Commands/
 │   │   ├── ReconcileRequestEvents.php   ← scheduled durability backstop (realtime:reconcile)
-│   │   └── RetryFailedRequestEvents.php ← manual retry command for failed events (realtime:retry)
+│   │   ├── RetryFailedRequestEvents.php ← manual retry command for failed events (realtime:retry)
+│   │   ├── ReconcilePendingPayments.php ← scheduled stale-payment reconciliation (payments:reconcile-pending)
+│   │   ├── BackfillPickupReceipts.php   ← backfills receipts for already-ready requests (receipts:backfill)
+│   │   ├── RemediateDemoCredentials.php ← staging demo-account remediation
+│   │   └── RotateStagingPersonaPassword.php
 │   ├── Contracts/
-│   │   └── RequestEventTransport.php    ← seam for broadcasting request event invalidations
+│   │   ├── RequestEventTransport.php    ← seam for broadcasting request event invalidations
+│   │   └── PaymentGatewayInterface.php  ← provider-agnostic Mobile Money contract
 │   ├── Http/
 │   │   ├── Controllers/
-│   │   │   ├── Auth/
-│   │   │   │   ├── AuthenticatedSessionController.php  ← login (token response)
-│   │   │   │   │                                         logout revokes current Sanctum token
-│   │   │   │   └── RegisteredUserController.php        ← registration + student profile
-│   │   │   ├── RequestController.php                   ← student request CRUD + reopen + collect
-│   │   │   ├── RequestStageController.php              ← staff queue + claim + resolve
-│   │   │   ├── NotificationController.php               ← list + mark-read notifications
-│   │   │   ├── AttachmentController.php                ← protected file serving
-│   │   │   ├── ReferenceDataController.php             ← public dropdown data
-│   │   │   ├── DeptAdminController.php                 ← primary-department oversight/reassignment
-│   │   │   ├── AdminReferenceController.php            ← protected reference CRUD
-│   │   │   ├── AdminUserController.php                 ← protected user/admin-level CRUD
-│   │   │   ├── AdminOverviewController.php             ← stats, requests, status history
-│   │   │   └── AdministrativeActionController.php      ← audit log for admin operations
+│   │   │   ├── Auth/                    ← login, register, logout, password reset, verification
+│   │   │   ├── RequestController.php    ← student request list/show/create/reopen
+│   │   │   ├── RequestStageController.php ← staff queue + claim + resolve
+│   │   │   ├── PaymentController.php    ← initiate/verify/switch tier
+│   │   │   ├── PaymentWebhookController.php ← signed provider webhook receiver
+│   │   │   ├── ReceiptController.php    ← receipt JSON + PDF
+│   │   │   ├── PickupController.php     ← counter lookup, handover, override, awaiting, re-point
+│   │   │   ├── NotificationController.php ← list + mark-read notifications
+│   │   │   ├── AttachmentController.php ← protected file serving
+│   │   │   ├── ReferenceDataController.php ← public dropdown data
+│   │   │   ├── DeptAdminController.php  ← primary-department oversight/reassignment
+│   │   │   ├── AdminReferenceController.php ← protected reference CRUD
+│   │   │   ├── AdminUserController.php  ← protected user/admin-level CRUD, disable/enable
+│   │   │   ├── AdminOverviewController.php ← stats, requests, status history, audit log
+│   │   │   └── AdministrativeActionController.php ← audit log for admin operations
 │   │   ├── Middleware/
+│   │   │   ├── EnsureAccountIsActive.php ← rejects disabled accounts (active_account)
+│   │   │   ├── EnsureEmailIsVerified.php ← verified email gate
 │   │   │   ├── EnsureIsStudent.php      ← checks is_student gate
 │   │   │   ├── EnsureIsStaff.php        ← checks is_staff gate
 │   │   │   ├── EnsureIsDeptAdmin.php    ← checks is-dept-admin gate
 │   │   │   └── EnsureIsSuperAdmin.php   ← checks is-super-admin gate
-│   │   └── Requests/
-│   │       ├── StoreRequestRequest.php      ← student request validation
-│   │       └── UpdateStageStatusRequest.php ← stage resolve validation
+│   │   ├── Requests/
+│   │   │   ├── Auth/LoginRequest.php
+│   │   │   ├── StoreRequestRequest.php      ← student request validation
+│   │   │   ├── UpdateStageStatusRequest.php ← stage resolve validation
+│   │   │   ├── PickupHandoverRequest.php
+│   │   │   └── PickupOverrideRequest.php
+│   │   └── Resources/
+│   │       ├── RequestResource.php, RequestStageResource.php, UserResource.php
+│   │       ├── NotificationResource.php, PaymentResource.php, ReceiptResource.php
+│   │       └── AwaitingPickupResource.php, PickupLookupResource.php, PickupRecordResource.php
 │   ├── Models/
 │   │   ├── User.php
 │   │   ├── Faculty.php              ← includes matricule_prefix field
@@ -201,16 +228,21 @@ campusdesk/
 │   │   ├── StaffProfile.php
 │   │   ├── DepartmentStaff.php      ← pivot model
 │   │   ├── RequestType.php
+│   │   ├── RequestTypeTier.php      ← fee/service tiers per request type
 │   │   ├── Request.php              ← aliased as DocumentRequest/UserRequest
 │   │   ├── RequestStage.php
 │   │   ├── StatusHistory.php
 │   │   ├── Attachment.php
 │   │   ├── Notification.php
+│   │   ├── Payment.php
+│   │   ├── Receipt.php
+│   │   ├── PickupRecord.php
 │   │   ├── RequestEvent.php         ← durable outbox event tracking
 │   │   ├── AdministrativeAction.php ← administrative CRUD audit records
 │   │   └── StageReassignment.php    ← immutable handoff audit records
 │   ├── Observers/
-│   │   └── RequestStageObserver.php ← auto stage status history
+│   │   ├── RequestStageObserver.php ← auto stage status history
+│   │   └── RequestReceiptObserver.php ← mints the receipt when a request becomes ready
 │   ├── Jobs/
 │   │   ├── PublishRequestEvent.php           ← dedicated realtime queue publisher (tries=6, backoff)
 │   │   └── SendRequestStatusNotification.php ← email notification job
@@ -223,53 +255,53 @@ campusdesk/
 │   │   ├── RequestStatusNotificationService.php← in-app notification & queued email dispatch
 │   │   ├── RequestEventRecorder.php            ← outbox event persistence & afterCommit dispatch
 │   │   ├── RequestEventDelivery.php            ← synchronous delivery, deduplication, error audit
-│   │   └── BroadcastingRequestEventTransport.php ← adapter publishing to Reverb private channels
-│   ├── Http/Resources/
-│   │   ├── RequestResource.php
-│   │   ├── RequestStageResource.php
-│   │   ├── NotificationResource.php
-│   │   └── UserResource.php
+│   │   ├── BroadcastingRequestEventTransport.php ← adapter publishing to Reverb private channels
+│   │   ├── AccountSecurityService.php          ← disablement and credential revocation
+│   │   ├── ReceiptIssuer.php                   ← mints receipt codes at the ready transition
+│   │   ├── ReceiptDocument.php                 ← JSON/PDF receipt rendering
+│   │   ├── PickupHandoverService.php           ← counter handover, override and office re-point
+│   │   └── Payments/                          ← PaymentService, PaymentGatewayManager, Fake/Fapshi/NotchPay gateways
 │   └── Providers/
-│       └── AppServiceProvider.php     ← Gates + Observer + RequestEventTransport binding
+│       └── AppServiceProvider.php     ← Gates + observers + transport/gateway bindings
 ├── database/
-│   ├── migrations/                  ← 33 migration files total
+│   ├── migrations/                  ← 41 migration files total
 │   ├── factories/
 │   │   ├── UserFactory.php          ← creates staff + student users with auto profiles
 │   │   └── DepartmentFactory.php
 │   └── seeders/
 │       ├── DatabaseSeeder.php       ← orchestrates all seeders in dependency order
-│       ├── FacultySeeder.php        ← reads from university_programs_structure.md
-│       ├── DepartmentSeeder.php     ← reads parsed faculties; seeds academic + records depts
+│       ├── FacultySeeder.php        ← reads the university structure markdown
+│       ├── DepartmentSeeder.php     ← seeds academic + records departments
 │       ├── ProgrammeSeeder.php      ← seeds programmes per department
 │       ├── StaffSeeder.php          ← seeds 80 staff users via UserFactory
 │       ├── StudentSeeder.php        ← seeds 10 students per academic department
 │       ├── DepartmentStaffSeeder.php← assigns staff to depts; primary→dept_admin
-│       ├── RequestTypeSeeder.php    ← seeds 4 request types with symbolic sequences
-│       └── Support/
-│           ├── FacultyMarkdownParser.php    ← parses university structure markdown
-│           ├── FacultyMatriculeMapper.php   ← maps faculty codes to matricule prefixes
-│           ├── DepartmentTypeMapper.php     ← maps dept codes to type enum values
-│           ├── StudentDistributionHelper.php← distributes students across levels
-│           └── university_programs_structure.md ← UB faculty/dept/programme data
+│       ├── RequestTypeSeeder.php    ← seeds request types and their fee tiers
+│       ├── RequestSeeder.php        ← deterministic requests across lifecycle states
+│       ├── AttachmentSeeder.php     ← private-storage attachment fixtures
+│       ├── NotificationSeeder.php   ← in-app demonstration notifications
+│       └── Support/                 ← markdown parser, matricule/department mappers, UB data
 ├── routes/
 │   ├── api.php                      ← all API routes
 │   ├── auth.php                     ← Breeze auth routes
 │   ├── channels.php                 ← private broadcast channel authorization rules
-│   └── console.php                  ← scheduler registrations (realtime:reconcile)
+│   └── console.php                  ← scheduler registrations (realtime:reconcile, payments:reconcile-pending)
 ├── config/
 │   ├── broadcasting.php             ← Reverb, Pusher, and fallback broadcast connections
-│   ├── cors.php                     ← CORS (allows localhost:5173)
+│   ├── cors.php                     ← CORS (allows FRONTEND_URL)
+│   ├── payments.php                 ← gateway selection and credentials
+│   ├── receipts.php                 ← institution identity, code alphabet, formats, timezone
 │   ├── realtime.php                 ← delivery feature flag and backlog replay settings
 │   ├── reverb.php                   ← Reverb server host, port, origins, and app credentials
 │   └── sanctum.php                  ← stateful domains
 ├── bootstrap/
-│   └── app.php                      ← HandleCors + middleware aliases
+│   └── app.php                      ← HandleCors + middleware aliases + JSON exception rendering
 ├── tests/
-│   ├── Feature/                     ← auth, routing, lifecycle, admin, realtime, attachment tests
+│   ├── Feature/                     ← auth, routing, lifecycle, payments, pickup, admin, realtime, attachment tests
 │   └── Unit/                        ← default scaffold example only
 └── resources/views/
-    └── emails/
-        └── request-status-update.blade.php ← notification email template
+    ├── emails/request-status-update.blade.php ← notification email template
+    └── receipts/pickup.blade.php              ← pickup-receipt PDF template
 ```
 
 ## Authentication Architecture
@@ -321,6 +353,8 @@ Middleware aliases in `bootstrap/app.php`:
 - `staff` → `EnsureIsStaff`
 - `dept_admin` → `EnsureIsDeptAdmin`
 - `super_admin` → `EnsureIsSuperAdmin`
+- `active_account` → `EnsureAccountIsActive` (rejects disabled accounts on every protected route)
+- `verified` → `EnsureEmailIsVerified`
 
 ## File Storage Architecture
 
@@ -384,12 +418,32 @@ In production and Docker Compose environments, these run as separate long-lived 
 - `php artisan queue:work database --queue=default`
 - `php artisan queue:work database --queue=realtime --sleep=1 --timeout=30`
 
+## Payment Architecture
+
+Fee payment is a provider-agnostic layer that sits between request creation and the stage queue:
+
+- `RequestTypeTier` stores the fee and processing time for each service tier; `Request` snapshots the chosen tier and amount so later price changes do not rewrite history.
+- A paid request is created in `awaiting_payment`; `PaymentService::initiate()` creates a `payments` row with a 30-minute expiry and asks the configured gateway for a hosted checkout or a direct Mobile Money push.
+- `PaymentWebhookController` accepts unauthenticated provider callbacks at `/api/webhooks/payments/{provider}` and verifies each provider's signature before releasing the request into `pending` and recording the status event.
+- A student can switch tier before paying (`PATCH /requests/{id}/tier`); the change is priced as an upgrade and the old pending payment expires.
+- `payments:reconcile-pending` runs every five minutes to expire abandoned payments and reconcile provider state.
+- Gateways are selected through `PAYMENT_PROVIDER` (`fake` locally, `fapshi` or `notchpay` for live Mobile Money); all amounts are XAF.
+
+## Pickup and Receipt Architecture
+
+Collection is a staff counter workflow, not a student self-service action:
+
+- `RequestReceiptObserver` mints a `receipts` row at the moment a request becomes `ready` (final approval, seeders, or `receipts:backfill`), so every path to collectable state is covered.
+- A receipt stores a six-character Crockford-base32 code; the printed label is `{prefix}-{issue year}-{code}`. Codes exclude I, L, O and U because they are read off paper and typed by hand.
+- `ReceiptController` serves the receipt as JSON and as an A5/A4/A6 PDF; the ready email attaches the PDF.
+- `PickupHandoverService` locks the request row and records a `pickup_records` row plus the `collected` transition. `PickupController` exposes counter lookup by code, the awaiting list scoped to the operator's offices, handover, and a narrow logged override for the collection office's administrator (or a Super Admin).
+- Super Admins can re-point a request's pickup office through `PATCH /admin/requests/{id}/pickup-office`.
+
 ## Deferred Integration Architecture
 
-Two future integration initiatives remain scoped for future releases:
+One future integration initiative remains scoped for a future release:
 
 - **AI support:** An AI gateway must be isolated from request mutation paths. It may receive curated support knowledge and redacted, read-only context only. Escalation requires persisted support conversations/messages and a human handoff ticket associated with a department or super administrator.
-- **Payments:** Mobile Money support must sit behind a provider interface. A `payments` aggregate and verified provider webhook will control an `awaiting_payment` request state; successful-payment handling must lock the payment and request records before releasing the request into the existing stage queue.
 
 ## Stage Sequence Resolution Architecture
 
@@ -411,7 +465,9 @@ The seeder suite parses a real University of Buea faculty/department/programme s
 4. `StaffSeeder(80)` — 80 staff users with auto-generated profiles
 5. `StudentSeeder(10/dept)` — 10 students per academic department
 6. `DepartmentStaffSeeder` — assigns all staff to departments; primary staff automatically elevated to `dept_admin`
-7. `RequestTypeSeeder` — 4 request types (Transcript, Enrollment Attestation, Completion Attestation, Correction of Transcript)
-8. `RequestSeeder(24)` — deterministic requests distributed across pending, in-review, forwarded, ready, rejected, and collected states
+7. `RequestTypeSeeder` — 4 request types (Transcript Request, Attestation of Enrollment, Attestation of Completion of Degree, Correction of Transcript) with fee tiers: Normal/Fast/Super Fast for transcripts and Standard for the others
+8. `RequestSeeder(24)` — deterministic requests distributed across pending, in-review, forwarded, ready, rejected, and collected states; ready/collected fixtures have pickup receipts
 9. `AttachmentSeeder` — private-storage attachment fixtures
 10. `NotificationSeeder` — in-app demonstration notifications
+
+Super Admin accounts are intentionally never seeded; create them manually following [TINKER_STAFF_USERS.md](TINKER_STAFF_USERS.md).

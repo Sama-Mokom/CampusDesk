@@ -1,8 +1,8 @@
 # CampusDesk — CI/CD Hardening Plan
 
-**Last reviewed:** 26 November 2026
+**Last reviewed:** 4 December 2026
 
-**Status:** ✅ All phases complete. Phase 0 closed on staging (20 November 2026); Phase 1 verified (21 November 2026); Phase 2 verified (23 November 2026); Phase 3 verified (24 November 2026); Phase 4 verified (25 November 2026); Phase 5 closed (26 November 2026). `67ea352` is deployed with a passed release scan, the negative mismatch test and rollback exercised, the `VITE_REVERB_APP_KEY` repository variable deleted, and the stale Vite dev-server entry folded into the resolved history.
+**Status:** ✅ All phases complete. Phase 0 closed on staging (20 November 2026); Phase 1 verified (21 November 2026); Phase 2 verified (23 November 2026); Phase 3 verified (24 November 2026); Phase 4 verified (25 November 2026); Phase 5 closed (26 November 2026) with `67ea352` deployed and its verification record preserved below. Staging has since deployed `6de2f36` (30 November 2026) and the current release `4bd4f26` (3 December 2026), the latter with `action=recreate` and `migration_step_completed=true`. Post-plan hardening landed on 3 December 2026 (merged as PR #125): pull-request image builds run the same Trivy gate, and the scheduled scan files one issue per subject and refreshes the body when only the context changes; see [§2.6](#26-post-plan-hardening-3-december-2026).
 
 **Scope:** [.github/workflows/ci.yml](../.github/workflows/ci.yml), [.github/workflows/deploy-staging.yml](../.github/workflows/deploy-staging.yml), [Frontend/Dockerfile](../Frontend/Dockerfile), [campusdesk/Dockerfile](../campusdesk/Dockerfile), [compose.yaml](../compose.yaml), [compose.staging.yaml](../compose.staging.yaml), the host deployment script, and the related documentation.
 
@@ -57,7 +57,9 @@ The five defects in section 3 are the concrete causes of those properties.
 
 ---
 
-## 2. Current pipeline (as-is)
+## 2. Pipeline at the time of the investigation (as-is, 18 November 2026)
+
+This section records the pipeline as it stood when the incident was investigated. Every item below has since been changed by Phases 1–5; the current workflows are [ci.yml](../.github/workflows/ci.yml), [build-images.yml](../.github/workflows/build-images.yml), [deploy-staging.yml](../.github/workflows/deploy-staging.yml), [security-scan.yml](../.github/workflows/security-scan.yml) and [verify-reproducibility.yml](../.github/workflows/verify-reproducibility.yml). Job and line references in this section and in the defect catalogue (§3) use the November 2026 layout and are not current anchors.
 
 ### 2.1 Events and jobs
 
@@ -78,7 +80,7 @@ A merge is seen only as a push: `closed` is not a default `pull_request` activit
 
 ### 2.3 Deploy selection
 
-The only release constraint is `git merge-base --is-ancestor "$RELEASE_SHA" HEAD` ([deploy-staging.yml:64](../.github/workflows/deploy-staging.yml#L64)), plus format and existence checks. There is no tip check, no downgrade check, no provenance check, and no ref assertion in the YAML.
+At the time of the investigation the only release constraint was `git merge-base --is-ancestor "$RELEASE_SHA" HEAD` (the November 2026 `deploy-staging.yml`, line 64), plus format and existence checks. There was no tip check, no downgrade check, no provenance check, and no ref assertion in the YAML. Phase 1 replaced this with the tip/latest/rollback rules in [Phase 1](#phase-1--release-selection-guard); the current check lives in [deploy-staging.yml:74](../.github/workflows/deploy-staging.yml#L74) and is only the first of several gates.
 
 ### 2.4 Host-side gap
 
@@ -102,15 +104,22 @@ flowchart LR
     S --> H[Health checks]
 ```
 
+### 2.6 Post-plan hardening (3 December 2026)
+
+Two changes landed after Phase 5 closed, merged as PR #125 on 3 December 2026:
+
+- `validate-images` now calls the reusable build with `scan: true` ([ci.yml:115-130](../.github/workflows/ci.yml#L115-L130)), so pull-request builds run the same Trivy CRITICAL/HIGH gate as the release scan and a base-image finding fails the pull request instead of the `development` push that follows the merge. Reports are uploaded as `pr-scan-backend` and `pr-scan-frontend` with 7-day retention ([build-images.yml:203-224](../.github/workflows/build-images.yml#L203-L224) and [build-images.yml:470-491](../.github/workflows/build-images.yml#L470-L491)).
+- The scheduled scan in [security-scan.yml](../.github/workflows/security-scan.yml) files one issue per subject rather than one per package, keeps build-stage subjects in the run summary only and retires any issue they had, and rewrites an issue body when only the stated context changes (pinned digest, upstream digest, drift). The refresh cadence is recorded in [SECURITY.md](SECURITY.md#container-and-dependency-vulnerability-scanning).
+
 ---
 
 ## 3. Defect catalogue
 
-Severity reflects impact if the defect fires, not how often it has fired.
+Severity reflects impact if the defect fires, not how often it has fired. Each entry preserves the defect as it existed in November 2026, including that revision's line numbers; the workflows have since been restructured (see [§2.6](#26-post-plan-hardening-3-december-2026)) and the fix is recorded in [§6](#6-phases).
 
 ### D1 — Ancestor-only release validation
 
-**Where:** [deploy-staging.yml:47-69](../.github/workflows/deploy-staging.yml#L47-L69), especially line 64.
+**Where:** the deploy-selection steps of the November 2026 `deploy-staging.yml` (then lines 47–69, the ancestor check at line 64); in the current workflow the equivalent, now tip/latest-aware, checks are at [deploy-staging.yml:57-79](../.github/workflows/deploy-staging.yml#L57-L79) and [deploy-staging.yml:218-267](../.github/workflows/deploy-staging.yml#L218-L267).
 
 **What it is:** the deploy accepts any commit reachable from the checked-out `development` tip. It does not require the tip, the newest published release, a forward move, or a CI-produced image.
 
@@ -132,9 +141,9 @@ Severity reflects impact if the defect fires, not how often it has fired.
 
 **Where:**
 
-- backend: [ci.yml:114-125](../.github/workflows/ci.yml#L114-L125) vs [ci.yml:216-233](../.github/workflows/ci.yml#L216-L233);
-- frontend: [ci.yml:141-154](../.github/workflows/ci.yml#L141-L154) vs [ci.yml:295-314](../.github/workflows/ci.yml#L295-L314);
-- gating: `if: github.event_name != 'push'` at [ci.yml:102](../.github/workflows/ci.yml#L102) and [:129](../.github/workflows/ci.yml#L129); publish conditions at [:158](../.github/workflows/ci.yml#L158) and [:237](../.github/workflows/ci.yml#L237).
+- backend: `ci.yml` lines 114–125 vs 216–233 in the November 2026 revision ([workflow](../.github/workflows/ci.yml));
+- frontend: the same revision's lines 141–154 vs 295–314;
+- gating: `if: github.event_name != 'push'` at that revision's line 102 and line 129; publish conditions at line 158 and line 237.
 
 **What it is:** the same two images are built by two independent, hand-maintained command sequences that only one of may run per event.
 
@@ -151,7 +160,7 @@ Severity reflects impact if the defect fires, not how often it has fired.
 
 ### D3 — No build-once promotion
 
-**Where:** publish jobs depend only on the test jobs ([ci.yml:159-162](../.github/workflows/ci.yml#L159-L162), [:238-241](../.github/workflows/ci.yml#L238-L241)); no `upload-artifact`, `docker save/load`, or `build-push-action` output is used.
+**Where:** publish jobs depended only on the test jobs (`ci.yml` lines 159–162 and 238–241 in the November 2026 revision); no `upload-artifact`, `docker save/load`, or `build-push-action` output was used.
 
 **What it is:** the image validated in CI is discarded; the deployed image is a separate rebuild at a different time on a different runner.
 
@@ -168,11 +177,11 @@ Severity reflects impact if the defect fires, not how often it has fired.
 
 ### D4 — Hardcoded Reverb app key
 
-**Where:** literals at [ci.yml:148](../.github/workflows/ci.yml#L148) and [:306](../.github/workflows/ci.yml#L306), defaults at [Frontend/Dockerfile:12](../Frontend/Dockerfile#L12) and [compose.yaml:167](../compose.yaml#L167), the local `Frontend/.env` (untracked as of Phase 0) and [.env.docker.example](../.env.docker.example). Runtime value at [compose.staging.yaml:35](../compose.staging.yaml#L35); the example says [`REPLACE_WITH_RANDOM_KEY`](../.env.staging.example#L24).
+**Where:** literals at `ci.yml` lines 148 and 306 in the November 2026 revision, defaults at [Frontend/Dockerfile](../Frontend/Dockerfile) line 12 and [compose.yaml](../compose.yaml) line 167 at that time, the local `Frontend/.env` (untracked as of Phase 0) and [.env.docker.example](../.env.docker.example). Runtime value at [compose.staging.yaml:35](../compose.staging.yaml#L35); the example says [`REPLACE_WITH_RANDOM_KEY`](../.env.staging.example#L24).
 
 **What it is:** a build-time `VITE_*` value is hardcoded in six places instead of derived from one environment-owned source.
 
-**Why it exists:** Vite inlines `VITE_*` at build time; hardcoding the dev value was the quickest way to make realtime work in CI. It works today only because staging also uses `campusdesk-key`.
+**Why it exists:** Vite inlines `VITE_*` at build time; hardcoding the dev value was the quickest way to make realtime work in CI. At that time it worked only because staging also used `campusdesk-key`.
 
 **Failure modes:**
 
@@ -185,7 +194,7 @@ Severity reflects impact if the defect fires, not how often it has fired.
 
 ### D5 — Observability
 
-**Where:** the image-reference masks at [deploy-staging.yml:142-143](../.github/workflows/deploy-staging.yml#L142-L143); the deployment summary at [:265-288](../.github/workflows/deploy-staging.yml#L265-L288); host script output; image metadata; application.
+**Where:** the image-reference masks and the deployment summary in the November 2026 `deploy-staging.yml` (lines 142–143 and 265–288 at that revision); host script output; image metadata; application.
 
 **What it is:** the pipeline cannot answer "which commit is staging running, and how was that proven?" Five gaps:
 
@@ -448,7 +457,7 @@ Each phase is one pull request (or two if a host-script change must be reviewed 
 
 **Tasks:**
 
-- [x] Digest-pin every base image in both Dockerfiles (`node:22-alpine@sha256:…`, `php:8.3-apache@sha256:…`, `nginx:alpine@sha256:…`, `composer:2@sha256:…`), including an explicit composer stage.
+- [x] Digest-pin every base image in both Dockerfiles (`node:26-alpine@sha256:…`, `php:8.3-apache@sha256:…`, `nginx:alpine@sha256:…`, `composer:2@sha256:…`), including an explicit composer stage.
 - [x] Add `provenance: mode=max` and `sbom: true` to the release build.
 - [x] Document Model A (release build = development push build; PR build = validation) in `CI-CD.md`.
 - [x] Record the digests in `release.json` (the index digest; already required by Phase 1).
@@ -498,7 +507,7 @@ The pre-fix `be6c69d…` release was produced by the old existing-tag path; if i
 
 - [x] Add an nginx entrypoint that writes `/usr/share/nginx/html/config.js` from container environment (`REVERB_APP_KEY`, using `jq`).
 - [x] Load `config.js` before the app bundle in `Frontend/index.html`.
-- [x] Change [echo.ts:88-91](../Frontend/src/services/echo.ts#L88-L91) to prefer `window.__APP_CONFIG__` and fall back to `import.meta.env` for local development.
+- [x] Change [echo.ts:89-95](../Frontend/src/services/echo.ts#L89-L95) to prefer `window.__APP_CONFIG__` and fall back to `import.meta.env` for local development.
 - [x] Serve `config.js` with `Cache-Control: no-store`; keep the SPA fallback behaviour.
 - [x] Remove `VITE_REVERB_APP_KEY` from the Dockerfile, the reusable workflow, and `compose.yaml`; keep `VITE_API_URL`.
 - [x] Write the rotation runbook: change host env → recreate `reverb`, `backend`, `worker`, `realtime-worker`, `frontend` → verify a websocket connects.
@@ -590,7 +599,7 @@ The five former phase design documents are merged here. The phase sections above
 
 **Scope:** [.github/workflows/ci.yml](../.github/workflows/ci.yml), [.github/workflows/deploy-staging.yml](../.github/workflows/deploy-staging.yml), [ops/staging/campusdesk-deploy.sh](../ops/staging/campusdesk-deploy.sh), IAM for the publisher, deploy, and EC2 runtime roles, and the operator documentation.
 
-**Related:** [Phase design records](#phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
+**Related:** [Phase design records](#7-phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
 
 #### 1. Objective
 
@@ -926,13 +935,13 @@ Releases published before PR A have no manifest and cannot be deployed. Rollback
 
 **Scope:** [.github/workflows/ci.yml](../.github/workflows/ci.yml), [.github/workflows/build-images.yml](../.github/workflows/build-images.yml), the frontend test job's local build environment, and the CI documentation.
 
-**Related:** [Phase design records](#phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
+**Related:** [Phase design records](#7-phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
 
 #### 1. Objective
 
 The image build exists once and is used by both the PR validation path and the release publication path, so the validated build and the shipped build cannot diverge.
 
-Today the backend and frontend images are built by four hand-maintained commands: `backend-image`/`frontend-image` for pull requests and `backend-publish`/`frontend-publish` for `development` pushes. The publish copies carry the same Dockerfile, labels, and frontend build arguments as the validation copies, but each must be changed independently. That already drifted once in `0a3c565`, when the Reverb key had to be added to both.
+At the time of this design (before Phase 2) the backend and frontend images were built by four hand-maintained commands: `backend-image`/`frontend-image` for pull requests and `backend-publish`/`frontend-publish` for `development` pushes. The publish copies carried the same Dockerfile, labels, and frontend build arguments as the validation copies, but each had to be changed independently. That already drifted once in `0a3c565`, when the Reverb key had to be added to both.
 
 #### 2. Non-goals
 
@@ -1136,7 +1145,7 @@ The PR's own CI validates the PR path; the push path is validated on merge.
 
 **Scope:** [Frontend/Dockerfile](../Frontend/Dockerfile), [campusdesk/Dockerfile](../campusdesk/Dockerfile), [.github/workflows/build-images.yml](../.github/workflows/build-images.yml), [.github/workflows/verify-reproducibility.yml](../.github/workflows/verify-reproducibility.yml), [.github/dependabot.yml](../.github/dependabot.yml), and the CI documentation.
 
-**Related:** [Phase design records](#phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
+**Related:** [Phase design records](#7-phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
 
 #### 1. Goal and non-goals
 
@@ -1156,16 +1165,25 @@ The PR's own CI validates the PR path; the push path is validated on merge.
 
 #### 3. Pinned inputs
 
-Pin the **index digest** of each official image. The digests below were retrieved and verified on 24 November 2026; Dependabot updates them.
+Pin the **index digest** of each official image. The first table lists the current pins, read from the two Dockerfiles on 4 December 2026. The second table is the 24 November 2026 snapshot recorded when this phase was designed; Dependabot and the toolchain updates have moved every pin since.
 
-| Reference | Index digest |
+| Reference | Current pin |
+| --- | --- |
+| `node:26-alpine` | `sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f` |
+| `nginx:alpine` | `sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae` |
+| `php:8.3-apache` | `sha256:28e8ffe3a7265b554113c252d42f1367edcc7f2d4d925f87c31b8529e1e58fcd` |
+| `composer:2` | `sha256:5b2137f112f939a92788ceb5e55f54859d9dbf467a44037cf7760bdda949f365` |
+
+The 24 November 2026 snapshot, retained as history:
+
+| Reference | Index digest (24 November 2026) |
 | --- | --- |
 | `node:22-alpine` | `sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a` |
 | `nginx:alpine` | `sha256:b50897d5c7b1aa08067c3d90c5e8b3e47ec4e3c91c91446f67820228f7b41e34` |
 | `php:8.3-apache` | `sha256:499556533c2a9d0614b51be13ade91120181abfd4ca5abb4063b5f6a68b8834e` |
 | `composer:2` | `sha256:cd3a90dc5624c59a2f9ddf80dad08569f06416db31de519024f249d63bca554b` |
 
-Dockerfile changes:
+Dockerfile changes proposed at that time (the `node:22-alpine` pin was later updated to `node:26-alpine`):
 
 ```dockerfile
 # Frontend
@@ -1192,7 +1210,7 @@ Pinned bases plus existing lockfiles give deterministic application files:
 
 - `npm ci` from `package-lock.json` for the frontend;
 - `composer install --no-dev` from `composer.lock` for the backend;
-- fixed `VITE_API_URL` and `VITE_REVERB_APP_KEY` build args;
+- fixed `VITE_API_URL` and, until Phase 4, `VITE_REVERB_APP_KEY` build args;
 - Vite content hashes for the JS/CSS assets.
 
 The `org.opencontainers.image.created` label still varies between builds; it does not change application file content.
@@ -1229,7 +1247,7 @@ If the immutable tag already exists, the build step is skipped, but the existing
 
 The publisher role needs `ecr:GetDownloadUrlForLayer` on both repositories (in addition to `ecr:BatchGetImage`) because the smoke test pulls the pushed layers from ECR. This is a Phase 3 IAM prerequisite.
 
-The PR path keeps `push: false`, `load: true`, no attestations, and no ECR access.
+The PR path keeps `push: false`, `load: true`, no attestations, and no ECR access. Since 3 December 2026 it also passes `scan: true`, running the same Trivy CRITICAL/HIGH gate on the PR-built images so a base finding fails the pull request before merge ([§2.6](#26-post-plan-hardening-3-december-2026)).
 
 #### 6. Reproducibility workflow
 
@@ -1275,14 +1293,14 @@ BuildKit creates an in-toto provenance attestation and attaches it to the image 
 | SBOM feeds the Phase 5 vulnerability scan | Switching from `min` to `max` changes the index digest; the release manifest records the new digest |
 | No runtime or application change | The attestation is unsigned by default; authenticity depends on the push credentials, and signing is a later step |
 
-The only current build args are `VITE_API_URL=/api` and the non-secret `VITE_REVERB_APP_KEY=campusdesk-key`. Phase 4 removes the Reverb key. The standing rule is: **no secret may ever be passed as a Docker build argument**.
+The only build args at that point were `VITE_API_URL=/api` and the non-secret `VITE_REVERB_APP_KEY=campusdesk-key`; Phase 4 removed the Reverb key, leaving `VITE_API_URL=/api` plus the build-identity arguments. The standing rule is: **no secret may ever be passed as a Docker build argument**.
 
 #### 8. Model A
 
 Add to [CI-CD.md](../CI-CD.md):
 
 - the release identity is the `development` commit SHA;
-- a pull request builds both images only to validate the recipe and never pushes;
+- a pull request builds both images to validate the recipe, scans them, and never pushes;
 - a `development` push builds that commit once, publishes it with provenance and SBOM, and writes the release manifest;
 - deployments consume the manifest and pull the recorded digests; they never rebuild;
 - a PR merge ref and its merge commit are different SHAs by design, but the recipe is identical.
@@ -1355,7 +1373,7 @@ No host scripts, SSM documents, or deploy workflow changes.
 
 **Scope:** [Frontend/Dockerfile](../Frontend/Dockerfile), [Frontend/docker/nginx.conf](../Frontend/docker/nginx.conf), the new frontend entrypoint, [Frontend/index.html](../Frontend/index.html), [Frontend/src/services/echo.ts](../Frontend/src/services/echo.ts), [Frontend/src/services/realtime.ts](../Frontend/src/services/realtime.ts), [compose.yaml](../compose.yaml), [compose.staging.yaml](../compose.staging.yaml), [.github/workflows/build-images.yml](../.github/workflows/build-images.yml), [ops/staging/campusdesk-deploy.sh](../ops/staging/campusdesk-deploy.sh), and the CI documentation.
 
-**Related:** [Phase design records](#phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
+**Related:** [Phase design records](#7-phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
 
 #### 1. Goal
 
@@ -1375,16 +1393,16 @@ The frontend image becomes environment-agnostic. The same image runs locally and
 | Packaging | One PR; the host script is reinstalled after merge |
 | Repository variable | `VITE_REVERB_APP_KEY` is deleted after the new image is verified |
 
-#### 3. Current state
+#### 3. Current state (before this phase, 25 November 2026)
 
-The key is baked into:
+At the time of this design the key was baked into:
 
-- [`echo.ts:88-91`](../Frontend/src/services/echo.ts#L88-L91), which falls back to the literal `campusdesk-key`;
+- [`echo.ts`](../Frontend/src/services/echo.ts), which fell back to the literal `campusdesk-key`; the file now prefers the runtime value at lines 89–95 and has no literal fallback;
 - [`Frontend/Dockerfile`](../Frontend/Dockerfile), via `ARG`/`ENV VITE_REVERB_APP_KEY`;
 - [`build-images.yml`](../.github/workflows/build-images.yml), as a frontend build arg;
-- [`compose.yaml:165`](../compose.yaml#L165), as a frontend build arg, while the backend's key at line 74 defaults to `campusdesk-key`.
+- [`compose.yaml`](../compose.yaml), as a frontend build arg, while the backend key then defaulted to `campusdesk-key`; both are now the required `REVERB_APP_KEY` environment value.
 
-The staging frontend service has no `REVERB_APP_KEY` environment. [`index.html`](../Frontend/index.html) has no runtime-config script, and [`nginx.conf`](../Frontend/docker/nginx.conf) only has the SPA fallback.
+The staging frontend service had no `REVERB_APP_KEY` environment. [`index.html`](../Frontend/index.html) had no runtime-config script, and [`nginx.conf`](../Frontend/docker/nginx.conf) only had the SPA fallback. All three are now changed as described below.
 
 `RealtimeManager` creates the Echo instance lazily, so a missing key can be caught without preventing the SPA from booting.
 
@@ -1643,7 +1661,7 @@ Rollback: restore the build-arg path and the old host key. Pre-Phase 4 images ha
 
 **Scope:** [campusdesk/Dockerfile](../campusdesk/Dockerfile), [campusdesk/config/app.php](../campusdesk/config/app.php), [campusdesk/routes/api.php](../campusdesk/routes/api.php), [Frontend/Dockerfile](../Frontend/Dockerfile), [Frontend/index.html](../Frontend/index.html), [Frontend/docker/40-generate-config.sh](../Frontend/docker/40-generate-config.sh), [.github/workflows/build-images.yml](../.github/workflows/build-images.yml), [.github/workflows/deploy-staging.yml](../.github/workflows/deploy-staging.yml), [ops/staging/campusdesk-deploy.sh](../ops/staging/campusdesk-deploy.sh), and the CI documentation.
 
-**Related:** [Phase design records](#phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
+**Related:** [Phase design records](#7-phase-design-records), [CI/CD implementation and operations guide](CI_CD_SESSION_2_HANDOFF.md), [CI-CD.md](../CI-CD.md).
 
 #### 1. Goal
 
@@ -1914,7 +1932,7 @@ The runbook exercises and KNOWN_ISSUES cleanup can land with PR B or a small fol
 | Purpose | Command |
 | --- | --- |
 | Image labels | `docker image inspect <ref> --format '{{json .Config.Labels}}'` |
-| Running frontend digest | `cid=$(sudo docker compose --env-file .env.staging -f compose.staging.yaml ps -q frontend); sudo docker inspect --format '{{.Config.Image}}' "$cid"` |
+| Running frontend digest | `cid=$(sudo docker compose --env-file /opt/campusdesk/.env.staging -f /opt/campusdesk/compose.staging.yaml ps -q frontend); sudo docker inspect --format '{{.Config.Image}}' "$cid"` |
 | Tag → digest | `aws ecr describe-images --repository-name campusdesk_frontend --image-ids imageTag=<sha> --query 'imageDetails[0].imageDigest' --output text` |
 | Deploy transcript | `aws ssm get-command-invocation --command-id <id> --instance-id <id> --query StandardOutputContent --output text` |
 | Host release record | `cat /opt/campusdesk/release.json` |
@@ -1936,7 +1954,7 @@ The runbook exercises and KNOWN_ISSUES cleanup can land with PR B or a small fol
 | A new push during a deploy invalidates "tip" | The tip is evaluated at dispatch time; document that the dispatched SHA remains valid for that run |
 | Runtime `config.js` is mutable and cacheable | Generate at container start, serve `no-store`, inject before the app bundle, and test the missing-file fallback |
 | Key rotation drops existing websocket connections | Rotate in a maintenance window; restart all Reverb-related services; verify reconnect |
-| Host script is not in Git and may differ from the documented behaviour | Version a reviewed copy under `ops/staging/`; treat the host as a manually installed copy |
+| The installed host script may differ from the reviewed copy in `ops/staging/` | The reviewed copy is tracked; install it through a documented host update and compare it with the host file after every change |
 | Phase 2 changes the workflows that publish releases | Land it on a branch, run a full PR validation, then a development push, and confirm the tags/digests before merging |
 | SSM parameters add IAM surface | Start artefact-only in Phase 1; add `/campusdesk/...` parameters only with a scoped policy |
 
@@ -1978,8 +1996,11 @@ The runbook exercises and KNOWN_ISSUES cleanup can land with PR B or a small fol
 
 | Concern | File |
 | --- | --- |
-| CI events, tests, image jobs, publishing | [.github/workflows/ci.yml](../.github/workflows/ci.yml) |
+| CI events, quality gates, image publication callers, release manifest, release scan | [.github/workflows/ci.yml](../.github/workflows/ci.yml) |
+| Reusable image build, smoke tests, PR image scan gate | [.github/workflows/build-images.yml](../.github/workflows/build-images.yml) |
 | Manual, approval-gated staging deploy | [.github/workflows/deploy-staging.yml](../.github/workflows/deploy-staging.yml) |
+| Scheduled base-image and lockfile scan (issues, not a gate) | [.github/workflows/security-scan.yml](../.github/workflows/security-scan.yml) |
+| Manual application-file reproducibility comparison | [.github/workflows/verify-reproducibility.yml](../.github/workflows/verify-reproducibility.yml) |
 | Backend image | [campusdesk/Dockerfile](../campusdesk/Dockerfile) |
 | Frontend image and build args | [Frontend/Dockerfile](../Frontend/Dockerfile) |
 | Local Compose (builds frontend) | [compose.yaml](../compose.yaml) |

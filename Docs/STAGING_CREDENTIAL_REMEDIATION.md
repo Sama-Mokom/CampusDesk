@@ -1,10 +1,10 @@
 # Staging Credential Remediation Runbook
 
-**Last reviewed:** 9 October 2026
+**Last reviewed:** 4 December 2026
 
 **Scope:** One-time remediation of CampusDesk staging accounts that still match the seeded demonstration password.
 
-**Execution status:** Completed on staging on 9 October 2026. The public-safe aggregate result and post-remediation recovery evidence are recorded in [CI_CD_SESSION_2_HANDOFF.md](CI_CD_SESSION_2_HANDOFF.md). Repeat this runbook after any future full demonstration seed or restoration of a pre-remediation recovery set.
+**Execution status:** Completed on staging on 9 October 2026. The public-safe aggregate result and post-remediation recovery evidence are recorded in [CI_CD_SESSION_2_HANDOFF.md](CI_CD_SESSION_2_HANDOFF.md). This runbook describes the commands as they exist at this review; the completion date records the last full execution, not a stale procedure. Repeat it after any future full demonstration seed or restoration of a pre-remediation recovery set.
 
 **Security classification:** Safe to store in the repository. This document intentionally contains no real account IDs, names, email addresses, passwords, tokens, hostnames, image digests, AWS identifiers, or environment values. Put operational evidence and retained credentials only in the approved private operations record and password manager.
 
@@ -19,7 +19,7 @@ Do not expose staging publicly until every verification in this runbook passes.
 1. Schedule a maintenance window and identify the operator responsible for the change.
 2. Confirm the account-security release has passed review and CI, has been published, and is the release selected for staging deployment.
 3. Confirm the latest scheduled recovery capture is successful, download-verified, and within the accepted recovery-point window.
-4. Keep the application private behind the existing SSH tunnel. Do not change DNS, TLS, or security-group exposure during this operation.
+4. Keep the application private behind the existing loopback port forward (Session Manager, or source-restricted SSH as the rollback path). Do not change DNS, TLS, or security-group exposure during this operation.
 5. In the Super Admin UI, select the retained persona user IDs. Record the IDs only in the approved private operations record, not in Git, chat, issues, screenshots, or shell history.
 6. Open an interactive EC2 shell suitable for non-echoing password prompts.
 
@@ -132,7 +132,7 @@ Disable and rotate credentials for all affected accounts? (yes/no) [no]:
 
 enter `yes` only if the counts match the approved dry run.
 
-The command performs one database transaction. For each still-matching non-retained account it generates an unprinted 64-character password, sets `disabled_at`, revokes all Sanctum tokens, deletes pending reset tokens, rotates the remember token, and appends `demo_credentials.remediated`. A failure rolls back the transaction.
+The command performs one database transaction. For each still-matching non-retained account it generates an unprinted 64-character password, sets `disabled_at`, revokes all Sanctum tokens, deletes pending reset tokens, rotates the remember token, and appends `demo_credentials.remediated`. The transaction re-reads each candidate under a row lock and re-checks the factory-password hash, so an account remediated or changed between the dry run and apply is skipped, and the run aborts if a Super Admin became eligible. A failure rolls back the transaction.
 
 Require the final changed count to equal the approved dry-run total. Do not capture verbose database output or account-level data.
 
@@ -159,7 +159,7 @@ Then verify all of the following:
 5. The Super Admin user list shows retained personas as Enabled and remediated accounts as Disabled; enabled/disabled filters work.
 6. `GET /api/admin/administrative-actions` shows the expected `user.password_rotated` and `demo_credentials.remediated` events with no passwords, hashes, reset tokens, or bearer tokens.
 7. Re-running disable/enable transitions does not create duplicate events for an unchanged state.
-8. Backend, worker, frontend, and database services remain healthy.
+8. Backend, worker, realtime worker, Reverb, scheduler, frontend, and database remain healthy (the one-shot `attachments-init` container has exited `0`).
 
 Record only counts, pass/fail results, timestamps, the deployed release identifier, and the operator/approval reference in the private operations record.
 

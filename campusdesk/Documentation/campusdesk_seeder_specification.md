@@ -2,8 +2,50 @@
 
 **Project:** CampusDesk (University Document Request & Tracking System)
 **Author:** Nkeng Sama Mokom (FE23A118)
-**Last reviewed:** 7 October 2026
+**Last reviewed:** 4 December 2026
 **Status:** Historical design specification, superseded by the implemented seeders and [current implementation record](../../Docs/IMPLEMENTATION_UPDATES.md). The tier/open-item statements below describe the July 2026 planning state and are not a current backlog.
+
+## Reconciled against current seeders (4 December 2026)
+
+This design has been implemented; the design and rationale in the body of this document are
+preserved. This note records where the current seeders differ from the July 2026 text,
+verified on 4 December 2026.
+
+- **Paths.** The parsed file is `database/seeders/Support/university_programs_structure.md`
+  (not `database/data/...` as in §6.4, and not the `__1_` filename used in §3). Support classes
+  live in `database/seeders/Support/`.
+- **Reference-data volume.** The markdown parses to 11 faculties (10 real plus the synthetic
+  Records Office) and 62 department headings; there are 469 numbered programme lines, of which
+  `ProgrammeSeeder` skips `UNCLASSIFIED` names. `DepartmentSeeder` now also creates one
+  `REC-{FACULTY}` records department for each of the 10 real faculties, so `departments` has
+  72 rows. There is no `SyntheticRecordsDepartmentSeeder`: that gap is filled inside
+  `DepartmentSeeder`, and `DepartmentTypeMapper` maps any `REC-*` code to `records`.
+- **Seed volumes.** `DatabaseSeeder` seeds 80 staff, 10 students per eligible academic
+  department, 24 requests, 3 attachments and 4 notifications. Those 80 staff cover all 72
+  departments: 72 become primary `dept_admin`s and the remaining 8 are secondary plain staff.
+  No `super_admin` is seeded.
+- **Programmes.** The classifier is the private `ProgrammeSeeder::matchDegreeType()`, not a
+  separate `ProgrammeClassifier` class, and it checks PHD → CERTIFICATE → MASTER → BACHELOR.
+  Rows are keyed on `(code, department_id, degree_type)`, not `code` alone.
+- **Students and the factory.** `StudentSeeder` selects `Department::where('type','academic')`
+  and eager-loads undergraduate programmes instead of `whereHas`. `UserFactory` keeps one
+  `afterCreating()` hook but stashes per-model profile specs in a `WeakMap` (needed for
+  `count(n)`/bulk creates); its random faculty/department paths also require `type = 'academic'`,
+  and programme resolution uses the chosen `department_id` plus
+  `Programme::UNDERGRADUATE_DEGREE_TYPES`, not `faculty_id`.
+- **Pivot timestamps.** `department_staff` has `created_at`/`updated_at`, so
+  `Department::staffProfiles()` calls `->withTimestamps()`; the caution about omitting
+  timestamps in §5.5/§8.2 no longer applies.
+- **Request types.** The four names are unchanged, but each type now carries a pickup office
+  and `collection_instructions` (pickup receipts, 28 November 2026), and pricing tiers were
+  added in October 2026: three for Transcript Request (`Normal`, `Fast`, `Super Fast`) and one
+  `Standard` tier for each of the other three types.
+- **Closed open items.** Everything listed as open in §10 and in the HTML document's §5 is now
+  implemented: `StaffSeeder`, `StudentSeeder`, `DepartmentStaffSeeder`, the `departments.type`
+  migration, `DepartmentTypeMapper` integration, the `'RO'` matricule mapping,
+  `RequestTypeSeeder`, `RequestSeeder`, realistic stage progression, and the Tier 6 fixtures.
+  The HTML file is an earlier July 2026 snapshot of this design; where the two disagree, the
+  `.md` is the later record and the code is authoritative.
 
 ---
 

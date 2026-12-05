@@ -1,6 +1,6 @@
 # CampusDesk — Project Overview
 
-**Last reviewed:** 21 October 2026
+**Last reviewed:** 4 December 2026
 
 ## Project Name
 **CampusDesk** — University Document Request & Tracking System
@@ -17,7 +17,7 @@ CampusDesk makes that process visible. Students submit requests online, requests
 
 | Role | Description |
 |------|-------------|
-| **Student** | Submits document requests, tracks progress, receives notifications, collects documents |
+| **Student** | Submits document requests, pays any required fee, tracks progress, receives notifications, and presents the pickup receipt at the issuing office |
 | **Staff** | University employees who process request stages in their department |
 | **Department Admin** | Senior staff with oversight of their department's queue and ability to reassign cases |
 | **Super Admin** | System-wide administrator (registrar / IT officer) with full control |
@@ -29,6 +29,8 @@ CampusDesk makes that process visible. Students submit requests online, requests
 - Complete audit trail of every status change
 - Multi-department sequential workflows with automatic routing
 - Real-time WebSocket push updates and queued email notifications at every stage transition
+- Fee tiers and Mobile Money payment (Fapshi / Notch Pay) with provider webhooks and payment reconciliation
+- A verifiable pickup receipt and counter handover that closes the request
 - Granular administrative control with decoupled audit logs for high-privilege actions
 
 ## Project Goals
@@ -43,7 +45,7 @@ CampusDesk makes that process visible. Students submit requests online, requests
 - Student registration and authentication
 - Document request submission with file attachments
 - Multi-department sequential request workflows (with concurrency-safe stage assignment)
-- Staff queue, pickup, and stage resolution
+- Staff queue, collection counter, and stage resolution
 - Automatic email notifications on status change
 - Complete status history / audit trail
 - Student dashboard with request tracking
@@ -59,24 +61,26 @@ CampusDesk makes that process visible. Students submit requests online, requests
 - Super Admin reference and user management, statistics, request oversight, and request/stage status audit
 - Append-only `administrative_actions` table and Super Admin administrative audit API
 - Account security hardening (permanent account disablement `disabled_at`, credential revocation, enabled-only last-Super-Admin protection)
+- Fee tiers and Mobile Money payments (fake development driver, Fapshi, Notch Pay) with signed provider webhooks, payment reconciliation, and an `awaiting_payment` request state
+- Pickup receipts (six-character Crockford code, JSON and A5/A4/A6 PDF) minted when a request becomes ready, attached to the ready email, and verified at the counter during handover
 - Real-time invalidation and push delivery via Transactional Outbox (`request_events`), Laravel Reverb WebSockets, dedicated queue worker, and Laravel Echo
-- API-backed notification bell, rejected-request reopen, and collected-request transition
-- Shared accessible UI primitives and separate nested task pages for every role
-- GitHub Actions quality gates, immutable ECR publication, and approval-gated SSM deployment to private AWS staging
+- API-backed notification bell, rejected-request reopen, and counter-verified collection
+- Shared accessible UI primitives, a dark/light theme with `ThemeToggle`, and separate nested task pages for every role
+- GitHub Actions quality gates, immutable ECR publication, scheduled vulnerability scanning, and approval-gated SSM deployment to private AWS staging
 - Encrypted off-host database/attachment recovery, isolated restore testing, and scheduled freshness monitoring
 - Expanded 7-service Docker Compose topology (`frontend`, `backend`, `worker`, `db`, `reverb`, `realtime-worker`, `scheduler`)
 
 ## Long-term vision (planned)
 
 - Pilot evaluation and potential institutional adoption by the University of Buea
-- Mobile Money processing fee integration (Fapshi / CamPay)
+- Public DNS/HTTPS for staging and browser end-to-end test coverage
 - Scoped AI support with human escalation and sanitized transcript routing
 
 ## Major Constraints
 
 - **Windows-first local development** — bare XAMPP-style development remains supported, with Docker Compose as the reproducible local runtime
 - **Maintainability and reviewability** — implementation and operational changes must remain explicit, testable, documented, and supportable by a small team
-- **Private single-host staging** — AWS staging is deployed but deliberately reachable only through an SSH tunnel; public DNS/HTTPS is not configured
+- **Private single-host staging** — AWS staging is deployed but deliberately reachable only through a loopback port forward (Session Manager, or source-restricted SSH as the rollback path); public DNS/HTTPS is not configured
 - **Single developer** — operational reviews and approvals still need explicit records even without a development team
 
 ## Project Origin

@@ -1,8 +1,8 @@
 # CampusDesk — Recent Implementation Updates
 
-**Last reviewed:** 7 October 2026
+**Last reviewed:** 4 December 2026
 
-This document records the completed data-seeding, request-fixture, staff-test-user, and frontend authentication updates. It supersedes older documentation that describes Tier 2+ seeders, request fixtures, or the notification loop as unimplemented.
+This document records completed implementation corrections. It is a log, not a current specification: each section keeps the date it was written, and later dated sections record changes since. Source code and executable configuration remain authoritative where an older entry has been superseded. The original entries below describe the data-seeding, request-fixture, staff-test-user, and frontend authentication work of 7 October 2026 and the AWS staging and attachment work of 2 October 2026; the 4 December 2026 corrections at the end list what has changed since.
 
 ## Complete Development Dataset
 
@@ -29,7 +29,7 @@ The seeder support directory is `database/seeders/Support/`. Its uppercase casin
 
 `Model::preventSilentlyDiscardingAttributes()` is enabled in `AppServiceProvider`. Unsupported mass-assigned attributes now fail immediately instead of disappearing silently.
 
-All current models use explicit `$fillable` allow-lists. The protected Super Admin CRUD endpoints validate and pass only named fields for `Faculty`, `Department`, `Programme`, and `RequestType`; identity, roles, ownership, workflow state, files, notifications, and audit models likewise retain explicit allow-lists.
+All current models use explicit `$fillable` allow-lists, with one exception: the append-only `AdministrativeAction` audit model uses `$guarded = []` and throws on update or delete in `booted()`. The protected Super Admin CRUD endpoints validate and pass only named fields for `Faculty`, `Department`, `Programme`, and `RequestType`; identity, roles, ownership, workflow state, files, and notifications likewise retain explicit allow-lists.
 
 ## Staff Test Users
 
@@ -79,3 +79,29 @@ The staging attachment defect was traced to the named volume being `root:root` m
 - authorizes only the owning student, Super Admin, assigned handler, or staff in a department on the request route.
 
 `AttachmentStorageTest` covers the successful upload path, allowed and denied download roles, missing physical files, write-failure rollback, and partial multi-file cleanup. Staging functional testing confirmed a real generated attachment path and HTTP 200 PDF retrieval, along with the complete request lifecycle through collection.
+
+## 4 December 2026 — Current-state corrections
+
+These notes supersede the earlier sections where they conflict.
+
+### Framework and build
+
+The backend runs Laravel 13.44.1 (`composer.json` requires `^13.44`; `composer.lock` pins `v13.44.1`) on PHP `^8.2`, with Composer platform PHP `8.3.0` and the `php:8.3-apache` container image. The frontend build image is `node:26-alpine` and the runtime is `nginx:alpine`. The schema now has 41 migrations.
+
+### Payments, request tiers, and the creation path
+
+`RequestCreationService` now requires the request type to have a collection office, resolves a `RequestTypeTier` (or accepts `request_type_tier_id`), snapshots the tier's name, fee, currency, turnaround, and priority onto the request, and creates the request in `awaiting_payment` rather than `pending`. Unpaid requests are hidden from claimable staff queues and cannot be claimed; verified payment moves the request to `pending`. `ReopenTierUpgradeTest` covers the extra payment required to reopen at a higher tier.
+
+`config/payments.php` selects `fake`, `fapshi`, or `notchpay` through `PAYMENT_PROVIDER`; `FAKE_PAYMENT_AUTO_SUCCEED`, `FAPSHI_*`, and `NOTCH_*` hold the gateway settings. `payments:reconcile-pending` runs every five minutes from `routes/console.php`. The seeders still create four request types, now with their tiers and collection offices; `SeedRequestProgressionService` marks seeded requests paid before advancing them.
+
+### Pickup receipts and handover
+
+Final approval mints exactly one receipt through `RequestReceiptObserver` and `ReceiptIssuer`. Students no longer have a collect endpoint — `CollectionAndNotificationTest` pins the 404 — and collection is a staff handover at the collection office (`PickupController::handover`). A reasoned override is available to the collection-office Department Admin or a Super Admin, and repointing between offices is Super Admin-only. The printed receipt number is `{prefix}-{issue year}-{code}` (default `CD-2026-XXXXXX`), the document is available as JSON and as A5/A4/A6 PDF, and the ready email carries the PDF. `receipts:backfill` issues missing receipts for requests that are already ready. Collections are now recorded in `pickup_records`, not as a student action.
+
+### Theme work
+
+The dark-theme token system, `ThemeToggle`, and the `useTheme` composable are merged into `development`; `ThemeToggle.spec.ts` and `useTheme.spec.ts` cover the menu, persistence, and system-mode behaviour. See [THEME_REFINEMENT.md](THEME_REFINEMENT.md).
+
+### Verification
+
+On 4 December 2026, `php artisan test` passed 233 tests (1171 assertions) across 53 test files, and `npm test` passed 28 files (230 tests). `npm run lint` and `npm run typecheck` also passed (0 errors). `./vendor/bin/pint --dirty` remains unverified because Pint requires PHP `^8.3` and the local CLI is 8.2.12.

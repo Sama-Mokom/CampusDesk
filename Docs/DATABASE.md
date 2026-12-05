@@ -1,17 +1,21 @@
 # CampusDesk — Database Documentation
 
-**Last reviewed:** 5 November 2026
+**Last reviewed:** 4 December 2026
 
 ## Super Admin data integrity
 
-The dashboard uses the existing faculty, department, programme, request type, request type tier, user/profile, request, stage, payment, and `status_history` tables. Programme `faculty_id` derives from its department. Staff memberships use `department_staff`, with one primary membership selected through the admin API. Referenced records are checked before deletion and return HTTP 409. `status_history` records request and stage transitions only. `administrative_actions` records high-privilege administrative mutations (user enable/disable, curriculum updates, staff assignment changes), while `request_events` serves as the transactional outbox table for reliable real-time push notification delivery and cache invalidation. Service tiers (`request_type_tiers`) and Mobile Money payments (`payments`) gate request queue admission through the `awaiting_payment` lifecycle state.
+The dashboard uses the existing faculty, department, programme, request type, request type tier, user/profile, request, stage, payment, receipt (`receipts`), pickup (`pickup_records`), and `status_history` tables. Programme `faculty_id` derives from its department. Staff memberships use `department_staff`, with one primary membership selected through the admin API. Referenced records are checked before deletion and return HTTP 409. `status_history` records request and stage transitions only. `administrative_actions` records high-privilege account and custody mutations (`user.disabled`, `user.enabled`, `user.password_rotated`, `request.pickup_office_repointed`), while `request_events` serves as the transactional outbox table for reliable real-time push notification delivery and cache invalidation. Service tiers (`request_type_tiers`) and Mobile Money payments (`payments`) gate request queue admission through the `awaiting_payment` lifecycle state.
 
 ## Technology
 
 - **Database:** MySQL (via XAMPP locally; MySQL 8.4 in Docker / staging)
 - **ORM:** Laravel Eloquent
 - **Charset:** `utf8mb4` / `utf8mb4_unicode_ci`
-- **Migrations:** 37 migration files in `database/migrations/`
+- **Migrations:** 41 migration files in `database/migrations/`
+
+## Framework support tables
+
+The default Laravel migrations also create `password_reset_tokens`, `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`, and `personal_access_tokens`. `users` is application-owned and is modelled in the ER diagram; the other support tables are framework-managed, have no CampusDesk domain relationships beyond `users`, and are therefore omitted from the diagram. They are listed in the migration history at the end of this document. The queue, cache, and session drivers are `database` in Docker and staging, so `sessions`, `jobs`, `failed_jobs`, `cache`, and `cache_locks` do hold runtime data there.
 
 ## Entity Relationship Diagram
 
@@ -82,6 +86,8 @@ erDiagram
         string name
         text description
         json default_department_sequence
+        bigint pickup_department_id FK
+        text collection_instructions
         timestamps created_at
     }
     REQUEST_TYPE_TIERS {
@@ -113,6 +119,8 @@ erDiagram
         unsignedTinyInteger tier_priority
         timestamp paid_at
         timestamp target_ready_at
+        bigint pickup_department_id FK
+        string pickup_office_name_snapshot
         text description
         enum status
         boolean is_reopened
@@ -140,6 +148,27 @@ erDiagram
         timestamp expires_at
         timestamps created_at
         unique provider_provider_transaction_id
+    }
+    RECEIPTS {
+        bigint id PK
+        bigint request_id FK
+        char code UK
+        timestamp issued_at
+        timestamps created_at
+    }
+    PICKUP_RECORDS {
+        bigint id PK
+        bigint request_id FK
+        bigint receipt_id FK
+        bigint office_department_id FK
+        string office_name_snapshot
+        bigint handed_over_by FK
+        string handed_over_by_name
+        timestamp collected_at
+        string received_by_note
+        boolean is_override
+        text override_reason
+        timestamps created_at
     }
     REQUEST_STAGES {
         bigint id PK
@@ -228,12 +257,19 @@ erDiagram
     DEPARTMENTS ||--o{ DEPARTMENT_STAFF : "has staff via"
     REQUEST_TYPES ||--o{ REQUEST_TYPE_TIERS : "offers"
     REQUEST_TYPES ||--o{ REQUESTS : "categorises"
+    DEPARTMENTS ||--o{ REQUEST_TYPES : "default collection office"
     REQUEST_TYPE_TIERS ||--o{ REQUESTS : "selected tier"
     REQUEST_TYPE_TIERS ||--o{ REQUESTS : "upgrade tier"
     USERS ||--o{ REQUESTS : "submits"
+    DEPARTMENTS ||--o{ REQUESTS : "collection office"
     REQUESTS ||--|{ REQUEST_STAGES : "has stages"
     REQUESTS ||--o{ PAYMENTS : "has payments"
     REQUEST_TYPE_TIERS ||--o{ PAYMENTS : "priced at"
+    REQUESTS ||--o| RECEIPTS : "has receipt"
+    REQUESTS ||--o| PICKUP_RECORDS : "handover"
+    RECEIPTS ||--o| PICKUP_RECORDS : "presented for"
+    DEPARTMENTS ||--o{ PICKUP_RECORDS : "handed over at"
+    USERS ||--o{ PICKUP_RECORDS : "handed over by"
     DEPARTMENTS ||--o{ REQUEST_STAGES : "handles"
     USERS ||--o| REQUEST_STAGES : "handles_by"
     REQUESTS ||--o{ ATTACHMENTS : "has"
@@ -357,6 +393,8 @@ erDiagram
 | name | string | e.g. "Transcript Request" |
 | description | text nullable | |
 | default_department_sequence | json | array of dept IDs and/or symbolic tokens |
+| pickup_department_id | bigint FK nullable | → departments.id, nullOnDelete — the office that hands this type over (see Pickup receipts below) |
+| collection_instructions | text nullable | Printed on the receipt and shown on the request page |
 | created_at / updated_at | timestamps | |
 
 **Seeded request types:**
@@ -378,7 +416,7 @@ erDiagram
 | fee_amount | unsignedBigInteger | processing fee in whole XAF (e.g. 1000, 2000, 5000) |
 | currency | string(3) | default `XAF` |
 | turnaround_days | unsignedSmallInteger | target turnaround period in calendar days |
-| priority | unsignedTinyInteger | queue priority (1 = standard, 2 = fast, 3 = super fast; default: 1) |
+| priority | unsignedTinyInteger | queue priority (higher sorts first; seeder uses 1 normal, 2 fast/standard, 3 super fast; default: 1) |
 | is_active | boolean | default true — enables/disables tier from student selection |
 | sort_order | unsignedTinyInteger | default 1 — display ordering in student selection cards |
 | created_at / updated_at | timestamps | |
@@ -401,6 +439,8 @@ erDiagram
 | tier_priority | unsignedTinyInteger | default `2` — priority rank driving queue ordering |
 | paid_at | timestamp nullable | timestamp when initial processing fee was verified |
 | target_ready_at | timestamp nullable | estimated completion timestamp (`paid_at + turnaround_days`) |
+| pickup_department_id | bigint FK nullable | → departments.id, nullOnDelete — copied from the request type at submission |
+| pickup_office_name_snapshot | string(150) nullable | Survives a department rename or deletion |
 | description | text nullable | |
 | status | enum | `draft` \| `awaiting_payment` \| `pending` \| `in_review` \| `forwarded` \| `ready` \| `collected` \| `rejected` (default: `awaiting_payment`) |
 | is_reopened | boolean | default false — set true when student reopens rejected request |
@@ -517,12 +557,12 @@ Files are stored through Laravel's explicit local disk under `storage/app/privat
 |--------|------|-------|
 | id | bigint PK | auto-increment |
 | actor_id | bigint FK nullable | → users.id, nullOnDelete |
-| action | string | e.g. `user.disabled`, `user.enabled`, `user.created`, `programme.deleted` (indexed) |
+| action | string | e.g. `user.disabled`, `user.enabled`, `user.password_rotated`, `request.pickup_office_repointed` (indexed) |
 | subject_type | string | Eloquent model class or target identifier |
 | subject_id | unsignedBigInteger | Primary key of the affected target |
 | before_values | json nullable | Snapshot of target properties prior to mutation |
 | after_values | json nullable | Snapshot of target properties following mutation |
-| metadata | json nullable | Contextual operation parameters (e.g., reason, IP, actor role) |
+| metadata | json nullable | Contextual operation parameters (e.g., `reason`, `source`) |
 | created_at | timestamp | defaults to `useCurrent()`; table is append-only |
 
 **Composite index:** `['subject_type', 'subject_id']`. Created in migration `2026_10_08_000002_create_administrative_actions_table`. Provides an immutable audit log for high-privilege administrative operations separate from request lifecycle transitions.
@@ -532,12 +572,12 @@ Files are stored through Laravel's explicit local disk under `storage/app/privat
 |--------|------|-------|
 | id | uuid PK | UUID string primary key |
 | request_id | bigint FK | → requests.id, restrictOnDelete |
-| event_name | string | e.g. `request.created`, `request.status_updated`, `request.stage_reassigned`, `request.reopened` |
+| event_name | string | `request.created` \| `request.status_changed` \| `request_stage.claimed` |
 | schema_version | unsignedSmallInteger | default 1 |
 | aggregate_sequence | unsignedBigInteger | strictly increasing sequence number per `request_id` |
 | delivery_status | string | `pending` \| `published` \| `failed` (default: `pending`) |
-| payload | json | minimal envelope metadata (IDs, sequence, reason; no PII) |
-| audiences | json | target recipients (`user_ids`, `department_ids`) |
+| payload | json | event-specific IDs only (`request_id`, plus `request_stage_id` for claims); no PII |
+| audiences | json | target recipients keyed `users` and `departments` (ID lists only) |
 | attempt_count | unsignedInteger | delivery attempts (default 0) |
 | last_attempt_at | timestamp nullable | timestamp of most recent publish attempt |
 | published_at | timestamp nullable | timestamp of successful WebSocket broadcast |
@@ -572,9 +612,12 @@ stateDiagram-v2
     in_review --> rejected : stage rejected
     rejected --> awaiting_payment : student reopens with tier upgrade\n(awaits upgrade top-up fee)
     rejected --> pending : student or super admin reopens\nwithout tier upgrade\n(is_reopened=true,\nrejected stage reset and requeued)
-    ready --> collected : student marks collected
+    awaiting_payment --> pending : upgrade cancelled before top-up\n(current tier already paid)
+    ready --> collected : staff hands over at the collection office\n(receipt verified, or audited override)
     collected --> [*]
 ```
+
+There is no student self-collect transition. At runtime `collected` is written only by `PickupHandoverService`, which also writes the corresponding `pickup_records` row and a `status_history` entry in the same transaction. `SeedRequestProgressionService` writes the same pair directly when building `collected` fixtures.
 
 ## Stage Status State Machine
 
@@ -585,6 +628,7 @@ stateDiagram-v2
     in_review --> approved : staff approves
     in_review --> rejected : staff rejects
     in_review --> in_review : department admin reassigns handler\n(status unchanged; handoff audited)
+    rejected --> pending : request reopened\n(rejected stage reset and requeued)
     approved --> [*]
     rejected --> [*]
 ```
@@ -602,7 +646,7 @@ stateDiagram-v2
     resolved --> [*]
 ```
 
-## Migration History (37 migrations)
+## Migration History (41 migrations)
 
 | File | Purpose |
 |------|---------|
@@ -643,6 +687,10 @@ stateDiagram-v2
 | `2026_10_23_000002_add_tier_snapshot_columns_to_requests_table` | adds tier snapshot columns, fee/payment fields, SLA dates, and queue priority index to requests |
 | `2026_10_23_000003_add_awaiting_payment_and_upgrade_tier_to_requests_table` | adds pending_upgrade_tier_id to requests and updates status enum with awaiting_payment as default |
 | `2026_10_23_000004_create_payments_table` | creates payments table for Mobile Money (MTN/Orange) payment transactions |
+| `2026_11_28_000001_create_receipts_table` | creates one pickup receipt per request (unique `request_id`, unique six-character `code`) |
+| `2026_11_28_000002_create_pickup_records_table` | records the staff handover that closes a request |
+| `2026_11_28_000003_add_pickup_configuration_to_request_types_table` | adds `pickup_department_id` and `collection_instructions` to `request_types` |
+| `2026_11_28_000004_add_pickup_office_to_requests_table` | snapshots the collection office onto `requests` |
 
 ## Seeder Data
 
@@ -694,9 +742,11 @@ action.
 
 | Column | Type | Notes |
 |---|---|---|
+| `id` | bigint PK | auto-increment |
 | `request_id` | bigint FK → `requests.id`, **unique**, cascadeOnDelete | One receipt per request |
 | `code` | `char(6)` **unique** | The lookup key, e.g. `4F7QK2` — Crockford base32 without `I`, `L`, `O`, `U` |
 | `issued_at` | timestamp | Set when the request becomes `ready` |
+| `created_at` / `updated_at` | timestamps | |
 
 The printed number `CD-2026-4F7QK2` is derived by `Receipt::receiptCode()` from the code,
 `issued_at` in `config('receipts.timezone')`, and `config('receipts.code_prefix')`. Only the
@@ -706,9 +756,10 @@ code is stored, so no second column can disagree with it.
 
 | Column | Type | Notes |
 |---|---|---|
+| `id` | bigint PK | auto-increment |
 | `request_id` | bigint FK → `requests.id`, **unique**, cascadeOnDelete | Prevents a second handover at the database level |
 | `receipt_id` | bigint FK → `receipts.id` nullable, nullOnDelete | |
-| `office_department_id` | bigint FK → `departments.id` nullable | |
+| `office_department_id` | bigint FK → `departments.id` nullable, nullOnDelete | |
 | `office_name_snapshot` | string(150) | Office as it was at handover |
 | `handed_over_by` | bigint FK → `users.id` nullable, nullOnDelete | |
 | `handed_over_by_name` | string(150) | Survives account deletion |
@@ -716,16 +767,16 @@ code is stored, so no second column can disagree with it.
 | `received_by_note` | string(150) nullable | Optional "who physically received it" |
 | `is_override` | boolean, default false | |
 | `override_reason` | text nullable | Required when `is_override` |
+| `created_at` / `updated_at` | timestamps | |
 
 ### Invariants
 
 1. A request that becomes `ready` has exactly one receipt — `RequestReceiptObserver` plus
    the unique index. The observer fires on Eloquent model events only; a mass update to
    `ready` would bypass it.
-2. `collected` implies a `pickup_records` row, because `PickupHandoverService` is the only
-   code path that writes that status.
+2. `collected` implies a `pickup_records` row: `PickupHandoverService` is the only runtime path that writes that status, and the seeder writes the row alongside the status when building collected fixtures.
 3. Receipt codes are immutable; there is no regeneration path.
-4. The code never appears in the awaiting-pickup list or any admin table.
+4. The code never appears in the awaiting-pickup list, and admin list endpoints do not include it; the admin request detail does expose it for support.
 
 `php artisan receipts:backfill [--dry-run]` issues receipts for requests already `ready`
 without one, and never touches `collected` requests.

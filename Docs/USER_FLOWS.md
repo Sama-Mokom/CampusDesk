@@ -1,6 +1,6 @@
 # CampusDesk — User Roles, Permissions & Flows
 
-**Last reviewed:** 7 October 2026
+**Last reviewed:** 4 December 2026
 
 ## User Roles
 
@@ -19,23 +19,36 @@
 |---|---|---|---|---|
 | Submit a request | ✅ | ❌ | ❌ | ❌ |
 | View own requests | ✅ | ❌ | ❌ | ❌ |
-| View all requests | ❌ | ❌ | ❌ | ✅ |
-| View department queue | ❌ | ✅ | ✅ | ✅ |
-| Claim a stage | ❌ | ✅ (own dept only) | ✅ | ✅ |
-| Resolve a stage | ❌ | ✅ (own claim only) | ✅ | ✅ |
-| Reassign a claimed stage | ❌ | ❌ | ✅ (own dept) | ❌ |
-| Reopen rejected request | ✅ | ❌ | ❌ | ✅ |
+| View any request detail | ❌ | ✅ | ✅ | ✅ |
+| Pay request fee / switch tier (awaiting payment) | ✅ (owner) | ❌ | ❌ | ❌ |
+| View department queue | ❌ | ✅ | ✅ | ✅ (API only) |
+| Claim a stage | ❌ | ✅ (own dept only) | ✅ (own dept) | ✅ (API only, if assigned) |
+| Resolve a stage | ❌ | ✅ (own claim only) | ✅ (own claim only) | ✅ (own claim only) |
+| Reassign a claimed stage | ❌ | ❌ | ✅ (primary dept) | ❌ |
+| Reopen rejected request | ✅ (owner) | ❌ | ❌ | ✅ |
 | Upload attachments | ✅ | ❌ | ❌ | ❌ |
 | View attachments | ✅ (own) | ✅ (request-route department or assigned) | ✅ (request-route department or assigned) | ✅ |
+| Download receipt PDF / read receipt endpoint | ✅ (own) | ❌ | ❌ | ✅ |
+| Look up a receipt code at the counter | ❌ | ✅ (own pickup department) | ✅ (own pickup department) | ✅ (if assigned to that department) |
+| Record a handover against a receipt | ❌ | ✅ (own pickup department) | ✅ (own pickup department) | ✅ (if assigned; otherwise use override) |
+| Release without a receipt (override) | ❌ | ❌ | ✅ (own pickup department) | ✅ |
+| Re-point a request's collection office | ❌ | ❌ | ❌ | ✅ |
 | Manage users | ❌ | ❌ | ❌ | ✅ |
+| Disable/enable users | ❌ | ❌ | ❌ | ✅ |
 | Manage departments/faculties | ❌ | ❌ | ❌ | ✅ |
-| Manage request types | ❌ | ❌ | ❌ | ✅ |
+| Manage request types, tiers, pickup offices | ❌ | ❌ | ❌ | ✅ |
 | View request/stage status audit log | ❌ | ❌ | ❌ | ✅ |
+| View administrative action log | ❌ | ❌ | ❌ | ✅ |
 | Receive email notifications | ✅ | ❌ | ❌ | ❌ |
+| Change theme (light/dark/system) | ✅ | ✅ | ✅ | ✅ |
 
-**Note:** Super Admin management and status-history access are enforced by the protected `/api/admin` routes. Department admins can reassign claimed stages in their primary department; they do not have access to the system-wide status log.
+**Notes:**
+- "API only" means the route is open to any `role = 'staff'` user through the `staff` gate, but the Super Admin UI does not expose a queue page; Super Admin work is done from `/admin`.
+- Super Admins cannot use `PATCH /api/dept-admin/stages/{stage}/reassign` (that route is behind the `dept_admin` gate). Collection-desk staff cannot call the receipt JSON/PDF endpoints — only the owning student or a Super Admin can — but the staff request-detail resource does include the receipt code; the counter lookup returns the identity data instead.
+- Department admins only see and reassign work in their **primary** department; a stage in another department is 403 for reassignment.
+- Super Admin management and status-history access are enforced by the protected `/api/admin` routes. Department admins do not have access to the system-wide status or administrative logs.
 
-**Implementation update:** Department-admin reassignment is enforced by `GET /api/dept-admin/requests` and `PATCH /api/dept-admin/stages/{stage}/reassign`. The effective scope is the admin's primary department. Super Admin management and request-status audit endpoints are live under `/api/admin`.
+**Implementation update:** Department-admin reassignment is enforced by `GET /api/dept-admin/requests` and `PATCH /api/dept-admin/stages/{stage}/reassign`. The effective scope is the admin's primary department. Super Admin management and request-status audit endpoints are live under `/api/admin`; counter handover lives under `/api/pickup` and is closed to students.
 
 ---
 
@@ -51,7 +64,7 @@ sequenceDiagram
     U->>V: Enter email + password
     V->>A: login(credentials)
     A->>L: POST /api/login
-    L->>L: Validate credentials (LoginRequest::authenticate)
+    L->>L: Validate credentials (LoginRequest::authenticate; disabled_at must be null)
     L->>L: createToken() via Sanctum
     L-->>A: { token, user: {..., student_profile/staff_profile} }
     A-->>V: user object
@@ -75,6 +88,7 @@ sequenceDiagram
     AX->>AX: Sets Authorization: Bearer {token}
     AX->>L: GET /api/requests (with header)
     L->>L: auth:sanctum middleware validates token
+    L->>L: active_account rejects disabled accounts (401 ACCOUNT_DISABLED)
     L->>L: student middleware checks role
     L-->>AX: { data: [...] }
     AX-->>S: response
@@ -83,7 +97,7 @@ sequenceDiagram
 
 On 401 response:
 ```
-Axios response interceptor → clears localStorage → window.location.href = '/login'
+Axios response interceptor → clears `token` + `user` from localStorage → window.location.replace('/login')
 ```
 
 ---
@@ -100,24 +114,72 @@ sequenceDiagram
     participant SGS as StageGenerationService
     participant DB as Database
 
-    St->>SD: Fill form, select type, attach files
+    St->>SD: Fill form, select type + tier, attach files
     SD->>RS: createRequest(payload)
     RS->>RS: Build FormData (if files) or JSON
     RS->>RC: POST /api/requests
-    RC->>RC: StoreRequestRequest validates
+    RC->>RC: StoreRequestRequest validates (tier belongs to type; file types/size)
     RC->>DB: BEGIN TRANSACTION
-    RC->>RCS: createForStudent(user, type, description)
-    RCS->>DB: INSERT requests (status=pending)
+    RC->>RCS: createForStudent(user, type, description, tierId)
+    RCS->>RCS: Reject if type has no pickup office (422)
+    RCS->>DB: INSERT requests (status=awaiting_payment, tier + office snapshots)
     RCS->>SGS: Resolve symbolic department sequence
     loop for each department in sequence
         RCS->>DB: INSERT request_stages (sequence_order=n, status=pending)
     end
-    RCS->>DB: INSERT status_history (old=null, new=pending, changed_by=null)
+    RCS->>DB: INSERT status_history (old=null, new=awaiting_payment, changed_by=null)
     RC->>DB: Store files, then INSERT attachments (if any)
+    RC->>DB: INSERT request_events (request.created)
     RC->>DB: COMMIT
-    RC-->>SD: RequestResource (with stages, attachments, status_history)
-    SD->>SD: Show confirmation, add new request to list
+    RC-->>SD: 201 RequestResource (amount_due, pickup_office, stages)
+    SD->>SD: Show payment panel (awaiting_payment), not a queue confirmation
 ```
+
+The request does not enter any staff queue in this step: `awaiting_payment` is filtered out of `GET /api/stages` and blocked in `claim` until the fee payment succeeds.
+
+---
+
+## Fee Payment & Tier Flow
+
+```mermaid
+sequenceDiagram
+    participant St as Student
+    participant PP as StudentPaymentPanel.vue
+    participant API as PaymentController / PaymentService
+    participant DB as Database
+    participant GW as Payment gateway (fake, fapshi, notchpay)
+
+    St->>PP: Choose hosted checkout or direct mobile-money push
+    PP->>API: POST /api/requests/{id}/payments
+    API->>API: Require status=awaiting_payment and amount_due > 0
+    API->>DB: Expire prior pending/processing payments
+    API->>DB: INSERT payment (pending, expires_at=+30 min)
+    API->>GW: initiateHosted() or initiateDirectPush()
+    GW-->>API: provider_transaction_id / checkout_url / status
+    API-->>PP: 201 PaymentResource
+    alt hosted checkout
+        St->>GW: Pay on provider page
+    else direct push
+        GW-->>St: USSD prompt; student approves
+    end
+    St->>PP: "I have completed payment — Verify status" (or 8s poll)
+    PP->>API: POST .../payments/{payment}/verify
+    API->>GW: fetchStatus(payment)
+    GW-->>API: successful | failed | expired | processing
+    alt successful
+        API->>DB: payment=successful; request=pending; amount_paid += amount
+        API->>DB: status_history + request_events + notification
+        API-->>PP: payment + updated request
+    else failed/expired
+        API->>DB: payment terminal; request stays awaiting_payment
+        API-->>PP: failure_reason; retry offered
+    end
+    Note over GW,API: Providers may instead POST /api/webhooks/payments/{provider}<br/>signature-verified, same syncStatus path
+```
+
+**Tier switching:** `PATCH /api/requests/{id}/tier` is allowed only while `awaiting_payment`. For an initial request it replaces the tier snapshot and the amount due; for a reopened request it either records a `pending_upgrade_tier_id` (and a top-up payment is required) or cancels the upgrade and reopens at the already-paid tier.
+
+**Reopen with upgrade:** a rejected request can be reopened free at the same tier (immediate `pending`) or at a higher tier (`awaiting_payment` + pending upgrade). The top-up amount is `new tier fee − amount_paid`; only a successful `reopen_upgrade` payment re-queues the rejected stage and applies the new tier snapshot.
 
 ---
 
@@ -137,23 +199,27 @@ sequenceDiagram
 
     S1->>RSC: POST .../stages/{stage}/claim
     RSC->>DB: BEGIN TRANSACTION + lockForUpdate(stage)
+    RSC->>DB: Verify request.status != awaiting_payment (422)
     RSC->>DB: lockForUpdate(predecessor stage, if seq > 1)
-    RSC->>DB: Verify status=pending, handled_by=null
+    RSC->>DB: Verify status=pending, handled_by=null (409 if claimed)
     RSC->>DB: UPDATE stage: status=in_review, handled_by=A
     RSC->>DB: UPDATE request: status=in_review
     RSC->>DB: INSERT parent status_history (request_stage_id=null, changed_by=A)
+    RSC->>DB: INSERT request_events(request_stage.claimed) + notification
     RSC->>DB: COMMIT
     RSC-->>S1: 200 "Stage claimed"
 
     S1->>RSC: PATCH .../stages/{stage}/resolve {status: approved}
     RSC->>DB: Verify handled_by=A, status=in_review
     RSC->>DB: UPDATE stage: status=approved, staff_note=...
+    RSC->>DB: RequestStageObserver INSERT stage status_history
     RSC->>RSC: handleApproval() — more stages exist → request.status=forwarded
-    RSC->>DB: UPDATE request: status=forwarded
+    RSC->>DB: INSERT parent status_history + request_events + notification
     RSC->>DB: COMMIT
     RSC-->>S1: 200 "Stage resolved."
+    Note over RSC,DB: Final stage instead: request.status=ready,<br/>RequestReceiptObserver INSERTs the receipt,<br/>and the ready email carries the receipt PDF
     S2->>RSC: GET /api/stages
-    RSC-->>S2: Stage 2 now included
+    RSC-->>S2: Stage 2 now included (predecessor approved)
     S2->>RSC: POST .../stages/{stage2}/claim
     RSC-->>S2: 200 "Stage claimed"
 ```
@@ -206,30 +272,39 @@ Direct assignment of pending/unclaimed stages is intentionally deferred. It must
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending : student submits
-    pending --> in_review : staff claims first stage
+    [*] --> awaiting_payment : student submits request
+    awaiting_payment --> pending : fee payment confirmed\n(verify or webhook)
+    awaiting_payment --> awaiting_payment : tier switched / payment failed\n(active payment expired)
+    awaiting_payment --> pending : upgrade cancelled while reopened\n(current tier already paid)
+    pending --> in_review : staff claims next stage
     in_review --> forwarded : stage approved,\nmore stages remain
     forwarded --> in_review : next staff claims
-    in_review --> ready : final stage approved
+    in_review --> ready : final stage approved\n(receipt is issued)
     in_review --> rejected : stage rejected
     in_review --> in_review : department admin reassigns handler\n(no request-status change)
-    rejected --> pending : student or super admin reopens\n(is_reopened=true,\nrejected stage reset and requeued)
-    ready --> collected : student marks collected
+    rejected --> pending : student or super admin reopens\nsame tier (is_reopened=true,\nrejected stage reset and requeued)
+    rejected --> awaiting_payment : reopen with higher tier\n(pending_upgrade_tier_id set,\ntop-up payment required)
+    ready --> collected : staff hand over document\n(receipt lookup or override)
     collected --> [*]
 ```
+
+`draft` exists as a constant but no current endpoint creates a request in it. In the HTTP application path, `collected` has exactly one producer: `PickupHandoverService::release()`. The seeder's `SeedRequestProgressionService` writes the same `collected` + `pickup_records` pair directly when building fixtures.
 
 ## Stage-Level State Machine
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
-    pending --> in_review : staff claims\n(predecessor must be\napproved if not first stage)
+    pending --> in_review : staff claims\n(predecessor must be\napproved if not first stage;\nrequest must not be awaiting_payment)
     in_review --> approved : staff approves
     in_review --> rejected : staff rejects
     in_review --> in_review : department admin hands off\nclaimed work; status unchanged
     approved --> [*]
+    rejected --> pending : request reopened
     rejected --> [*]
 ```
+
+A stage row stays `pending` while its parent is `awaiting_payment`; it simply cannot be claimed until payment succeeds.
 
 ---
 
@@ -248,10 +323,12 @@ flowchart TD
 Implemented in `router/index.ts`'s `homePathForUser()` function, reading from `useAuth().user`.
 
 Route guard logic:
-- `/student` — requires `requiresAuth: true`, `roles: ['student']`
-- `/staff` — requires `requiresAuth: true`, `staffLevel: 'plain'` (admin_level must be null)
-- `/dept-admin` — requires `requiresAuth: true`, `staffLevel: 'dept_admin'`
-- `/admin` — requires `requiresAuth: true`, `staffLevel: 'super_admin'`
+- `/student` — requires `requiresAuth: true`, `roles: ['student']`; children `requests`, `requests/new`, `requests/:id`
+- `/staff` — requires `requiresAuth: true`, `staffLevel: 'plain'` (admin_level must be null); children `queue`, `cases`, `pickup`
+- `/dept-admin` — requires `requiresAuth: true`, `staffLevel: 'dept_admin'`; children `requests`, `pickup`
+- `/admin` — requires `requiresAuth: true`, `staffLevel: 'super_admin'`; children `requests`, `users`, `faculties`, `departments`, `programmes`, `request-types`, `history`
+
+The collection desk is the same `PickupPage.vue` at `/staff/pickup` and `/dept-admin/pickup`; Super Admins act through `AdminPickupActions` on the admin request detail instead.
 
 ---
 
@@ -285,23 +362,27 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant RSC as RequestStageController (resolve/claim)
+    participant SVC as Business service (claim/resolve/reopen/payment/handover)
+    participant NS as RequestStatusNotificationService
+    participant DB as Database
     participant RO as RequestStageObserver
     participant JQ as jobs table (queue)
     participant QW as queue:work process
     participant M as Mailtrap (dev)
     participant ST as Student (email inbox)
 
-    RSC->>RSC: stage.update({status: ...})
-    RO->>RO: Observer fires after stage update
-    RO->>RO: isDirty('status') check
-    RO->>RO: Insert stage status_history (authenticated user ID when available)
-    RO->>JQ: SendRequestStatusNotification::dispatch(student, request, newStatus)
-    QW->>QW: queue worker is running
+    SVC->>RO: stage.update({status: ...})
+    RO->>DB: INSERT stage status_history (authenticated user, else handled_by)
+    SVC->>NS: notifyStudent(request, newStatus)
+    NS->>DB: INSERT notifications(user_id=student)
+    NS->>JQ: SendRequestStatusNotification::dispatch(...)->afterCommit()
     QW->>JQ: Pick up job
     QW->>M: Mail::to(student)->send(RequestStatusUpdated)
     M->>ST: Email: "Update on your {request_type} request"
+    Note over M,ST: When newStatus = ready, the A5 receipt PDF is attached.<br/>A render failure is reported but the email is still sent.
 ```
+
+The observer only records stage history; it does **not** dispatch mail. Mail is queued by `RequestStatusNotificationService`, which is called from the claim, resolve, reopen, payment-confirmation, upgrade and handover paths.
 
 **Note:** The queue worker must be running. Use `composer run dev-mail` to start Laravel, the worker, and Vite together. `composer run dev` does not start a worker.
 
@@ -362,33 +443,47 @@ sequenceDiagram
     participant DB as Database
 
     St->>App: Type receipt code
-    App->>DB: Normalise code → look up receipt
-    alt Code belongs to another office
+    App->>DB: Normalise code (CD prefix, case, dashes, O/I/L) → look up receipt
+    alt Code unknown or belongs to another office
         App-->>St: 404 "No receipt found for your office."
     else Code found
         App-->>St: Student, document, payments, office, state
     end
     St->>St: Compare matricule with the physical ID
     St->>App: Hand over document (confirm)
-    App->>DB: pickup_records + status collected + history + outbox event
-    App-->>St: "Document handed over and recorded."
+    App->>DB: Lock request; reject if not ready or already collected (409)
+    App->>DB: pickup_records + status collected + history + outbox event + notification
+    App-->>St: "Document handed over."
     App-->>DB: Notification for the student
 ```
 
 A second attempt on the same code returns `409 This document has already been handed over.`
+A request that is not `ready` returns `409 This request is not ready for collection.`
 Two staff cannot both succeed: the service locks the request row and
-`pickup_records.request_id` is unique.
+`pickup_records.request_id` is unique. There is no student-facing collect endpoint or
+"mark collected" button — this staff release is the only producer of `collected`.
 
 ### 8.3 Representative collection
 
 A representative may collect with the physical receipt plus a photocopy of the student's
 school ID. The system proves which request the document belongs to, not who the person is;
 the staff member's identity check remains the human control, and the handover record names
-the staff member, the request and the time.
+the staff member, the request and the time (plus an optional `received_by_note`).
 
 ### 8.4 No receipt presented
 
 Ordinary staff cannot release without a code, and the awaiting-pickup list offers no release
-action. The collection office's administrator (or a Super Admin) may release with a mandatory
-written reason; the record is flagged `is_override` with the reason attached, and the status
-history says so. There is no receipt regeneration path by design.
+action. The collection office's Dept Admin (primary department) or a Super Admin may release
+with a mandatory written reason (10–500 chars). The API returns
+`403 Only the collection office's administrator can override.` to anyone else, including a
+Dept Admin from another office. The record is flagged `is_override` with the reason attached,
+and the status history says so. There is no receipt regeneration path by design.
+
+### 8.5 Moving the collection office
+
+A Super Admin may re-point one request while it is not `collected`
+(`PATCH /api/admin/requests/{request}/pickup-office`). The reason is required (10–500 chars),
+the before/after office is written to `administrative_actions` as
+`request.pickup_office_repointed`, and the student is told to download the receipt again for
+the updated office. Changing a request type's default office never moves in-flight requests,
+because each request snapshots its office at submission.

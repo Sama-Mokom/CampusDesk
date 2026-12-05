@@ -12,7 +12,7 @@ The result is a working university document-request and tracking system designed
 - **For staff:** work from an organised departmental queue, claim cases safely, and move requests through a defined multi-office route without duplicate handling.
 - **For administrators:** manage the people, departments, request types, and routing rules behind the process while retaining an auditable history of request activity.
 
-CampusDesk currently implements the core student, staff, department-admin, and system-admin workflows. It runs in a private AWS staging environment while public-access controls and further operational hardening continue. The system is not yet an official University of Buea service; it is being developed with real institutional adoption in mind.
+CampusDesk currently implements the core student, staff, department-admin, and system-admin workflows, including fee tiers with Mobile Money payment, pickup receipts, and counter-verified collection. It runs in a private AWS staging environment while public-access controls and further operational hardening continue. The system is not yet an official University of Buea service; it is being developed with real institutional adoption in mind.
 
 ## Documentation
 
@@ -36,6 +36,7 @@ If you are evaluating, operating, or extending CampusDesk, use the documents bel
 ### 4. Understand What's Built
 
 - **[FEATURES.md](./Docs/FEATURES.md)** — Every feature documented in detail: purpose, flow, validation, database interactions, implementation status
+- **[SPEC_PICKUP_RECEIPTS.md](./Docs/SPEC_PICKUP_RECEIPTS.md)** — Approved pickup-receipt design and implementation record
 - **[IMPLEMENTATION_UPDATES.md](./Docs/IMPLEMENTATION_UPDATES.md)** — Seeder, request-fixture, authentication, staging, and attachment implementation corrections
 - **[USER_FLOWS.md](./Docs/USER_FLOWS.md)** — Roles, permission matrix, sequence diagrams, state machine diagrams
 - **[API.md](./Docs/API.md)** — Every endpoint: method, auth requirements, request/response shapes, validation rules, side effects
@@ -77,18 +78,20 @@ All diagrams are embedded as Mermaid code within the relevant document (primaril
 
 | | |
 |---|---|
-| **Backend** | Laravel 12, PHP 8.3 container runtime, MySQL, Sanctum 4.x (Bearer tokens) |
-| **Frontend** | Vue 3, TypeScript, Vite 6, Tailwind CSS 3.4 (DaisyUI disabled), Axios |
+| **Backend** | Laravel 13.44.1, PHP 8.3 container runtime, MySQL 8.4, Sanctum 4.x (Bearer tokens) |
+| **Frontend** | Vue 3.5, TypeScript 5.9, Vite 6.4, Tailwind CSS 3.4 (DaisyUI disabled), Axios 1.21 |
+| **Realtime** | Laravel Reverb 1.14 + Laravel Echo 2.x + Pusher JS 8.x |
+| **Payments** | Fee tiers and Mobile Money via Fapshi / Notch Pay (`fake` driver locally), XAF |
 | **Backend location** | `campusdesk/` |
 | **Frontend location** | `Frontend/src/` |
 | **Backend URL (bare dev)** | `http://127.0.0.1:8000` |
 | **Frontend URL (bare dev)** | `http://localhost:5173` |
 | **Docker Compose URL** | `http://localhost:8080` |
-| **Current status** | Application workflows, CI, immutable ECR publication, manually approved SSM deployment, private attachment hardening, encrypted off-host recovery, isolated restore testing, systemd freshness monitoring, and staging credential remediation are implemented. Public DNS/HTTPS and broader administrative-action audit coverage remain open. |
-| **Automated checks** | GitHub Actions runs backend PHPUnit, frontend Vitest/ESLint/TypeScript/build checks, Compose validation, pull-request image builds, and development-branch image publication. On 18 November 2026 the frontend dark-theme/notification follow-up passed 209 Vitest tests across 25 files plus lint, type-check and build; the backend baseline remains 111 PHPUnit tests/592 assertions from 21 October (not rerun for that frontend-only change). See [TESTING.md](./Docs/TESTING.md) and the latest CI run. |
+| **Current status** | Student, staff, department-admin, and system-admin workflows; fee tiers and Mobile Money payments; pickup receipts and counter handover; real-time invalidation; CI, immutable ECR publication, scheduled vulnerability scanning, manually approved SSM deployment, private attachment hardening, encrypted off-host recovery, isolated restore testing, systemd freshness monitoring, and staging credential remediation are implemented. Public DNS/HTTPS and broader administrative-action audit coverage remain open. |
+| **Automated checks** | GitHub Actions runs backend PHPUnit, frontend Vitest/ESLint/TypeScript/build checks, security-scan helper tests, Compose validation, pull-request image builds and scans, and development-branch image publication. On 4 December 2026 the suites stood at **233 PHPUnit tests / 1,171 assertions** (53 files) and **230 Vitest tests / 28 files**, with lint and type-check clean. See [TESTING.md](./Docs/TESTING.md) and the latest CI run. |
 
 ---
 
 ## Source of Truth Note
 
-The active documentation was reconciled against the `development` source tree, automated suites, merged pull-request history, and supplied staging evidence on 7 October 2026. Source code and executable configuration remain authoritative when they conflict with prose. Historical design artifacts are labeled as such and must not be used as current operating instructions. Unresolved work is recorded in [ROADMAP.md](./Docs/ROADMAP.md); deployment and recovery operations are maintained in [CI_CD_SESSION_2_HANDOFF.md](./Docs/CI_CD_SESSION_2_HANDOFF.md) and [STAGING_RECOVERY.md](./Docs/STAGING_RECOVERY.md).
+The active documentation was reconciled against the `development` source tree, automated suites, merged pull-request history, and supplied staging evidence on 4 December 2026. Source code and executable configuration remain authoritative when they conflict with prose. Historical design artifacts are labeled as such and must not be used as current operating instructions. Unresolved work is recorded in [ROADMAP.md](./Docs/ROADMAP.md); deployment and recovery operations are maintained in [CI_CD_SESSION_2_HANDOFF.md](./Docs/CI_CD_SESSION_2_HANDOFF.md) and [STAGING_RECOVERY.md](./Docs/STAGING_RECOVERY.md).
