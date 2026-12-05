@@ -12,9 +12,16 @@ RUN apt-get update \
     && a2enmod rewrite \
     && rm -rf /var/lib/apt/lists/*
 
-# Pull the Debian fix for libzstd1 (CVE-2026-124851) from the base image archive.
+# Pull the Debian fixes for libzstd1 (CVE-2026-124851) and OpenSSL
+# (CVE-2026-107494, CVE-2026-124709) from trixie-security. Versions are pinned
+# exactly so a build either gets the fixed packages or fails loudly when Debian
+# prunes them; this mirrors the pinned Alpine revisions in Frontend/Dockerfile.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libzstd1 \
+    && apt-get install -y --no-install-recommends \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 \
+        openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=composer /usr/bin/composer /usr/bin/composer
